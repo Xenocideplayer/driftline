@@ -1052,7 +1052,7 @@ private slots:
             QByteArray(good).replace("\"version\":2", "\"version\":-1"),
             QByteArray(good).replace("\"version\":2", "\"version\":\"2\""),
             QByteArray(good).replace("\"version\":2", "\"version\":2.5"),
-            QByteArray(good).replace("\"version\":2", "\"version\":4"),          // from a newer Driftline
+            QByteArray(good).replace("\"version\":2", "\"version\":5"),          // from a newer Driftline
             QByteArray(good).replace("\"version\":2", "\"version\":99999"),
             QByteArray(good).replace("\"version\":2", "\"version\":1e300"),
             QByteArray(good).replace("\"version\":2", "\"version\":null"),

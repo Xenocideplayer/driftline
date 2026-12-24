@@ -33,7 +33,7 @@ public:
         m_toldAboutCopy = false;
         m_last = p.screen;
         doc->checkpoint();
-        erase();
+        erase(true);
         return true;
     }
 
@@ -43,11 +43,13 @@ public:
             return;
         m_trail.append(p.doc);
         m_last = p.screen;
-        erase();
+        erase(false);
     }
 
     void release(const Pointer &) override
     {
+        if (m_trail.size() > 2)
+            erase(true);
         m_trail.clear();
         if (m_erased) {
             doc->commit();
@@ -80,7 +82,7 @@ public:
     }
 
 private:
-    bool touchesCopy(const Stroke &copy, const QPainterPath &swept, double radius) const
+    bool touchesCopy(const Stroke &copy, const QPainterPath &swept, const geo::Poly &trail, double radius) const
     {
         const Frame parts = doc->expanded(Frame{copy});
         for (const Stroke &part : parts) {
@@ -88,32 +90,36 @@ private:
             if (part.fill)
                 touched = swept.intersects(part.path);
             else
-                geo::cutPath(part.path, m_trail, radius + part.width / 2, &touched);
+                geo::cutPath(part.path, trail, radius + part.width / 2, &touched);
             if (touched)
                 return true;
         }
         return false;
     }
 
-    void erase()
+    // While dragging, only the newest stretch is rubbed out of what is already on the page, so a long drag
+    // does not get slower and slower. Letting go does it once more, whole, from the untouched drawing.
+    void erase(bool whole)
     {
-        // Always erase from the untouched drawing, using the whole trail so far.
-        doc->restoreCheckpoint();
+        const geo::Poly trail = whole ? m_trail : m_trail.mid(m_trail.size() - 2);
+        if (whole) {
+            doc->restoreCheckpoint();
+            m_erased = false;
+        }
         const ToolSettings &set = canvas->settings;
         const double radius = set.eraserSize / 2 * m_pixel;
         Frame result;
-        m_erased = false;
 
         // The area the eraser has swept, for cutting into filled shapes. It is worked out in screen pixels
         // and then put on the page, so that it is as round far zoomed in as anywhere else.
-        const QTransform toPage(m_pixel, 0, 0, m_pixel, m_trail.first().x(), m_trail.first().y());
+        const QTransform toPage(m_pixel, 0, 0, m_pixel, trail.first().x(), trail.first().y());
         QPainterPath swept;
-        if (m_trail.size() == 1) {
+        if (trail.size() == 1) {
             swept.addEllipse(QPointF(0, 0), set.eraserSize / 2, set.eraserSize / 2);
         } else {
             QPainterPath line(QPointF(0, 0));
-            for (const QPointF &q : std::as_const(m_trail))
-                line.lineTo((q - m_trail.first()) / m_pixel);
+            for (const QPointF &q : std::as_const(trail))
+                line.lineTo((q - trail.first()) / m_pixel);
             QPainterPathStroker stroker;
             stroker.setWidth(set.eraserSize);
             stroker.setCapStyle(Qt::RoundCap);
@@ -126,7 +132,7 @@ private:
 
         for (const Stroke &s : std::as_const(doc->strokes())) {
             const double reach = radius + s.width / 2;
-            const QRectF area = QPolygonF(m_trail).boundingRect().adjusted(-reach, -reach, reach, reach);
+            const QRectF area = QPolygonF(trail).boundingRect().adjusted(-reach, -reach, reach, reach);
             const QRectF box = s.path.controlPointRect().adjusted(-1e-3, -1e-3, 1e-3, 1e-3);
             if (!box.intersects(area)) {
                 result.append(s);
@@ -136,7 +142,7 @@ private:
                 Stroke rest = s;
                 bool touched = false;
                 if (s.isInstance())                           // by what it shows, not the box around it
-                    touched = touchesCopy(s, swept, radius);
+                    touched = touchesCopy(s, swept, trail, radius);
                 else
                     rest.path = geo::cutArea(s.path, swept, m_pixel, &touched);
                 if (!touched) {
@@ -160,7 +166,7 @@ private:
             // The eraser removes whatever part of the drawn line (including its thickness) it covers.
             Stroke rest = s;
             bool touched = false;
-            rest.path = geo::cutPath(s.path, m_trail, reach, &touched);
+            rest.path = geo::cutPath(s.path, trail, reach, &touched);
             if (touched)
                 rest.words.reset();
             m_erased = m_erased || touched;

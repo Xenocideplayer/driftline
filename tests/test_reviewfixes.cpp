@@ -4,6 +4,8 @@
 #include "render.h"
 #include "tween.h"
 
+#include <QTemporaryDir>
+
 class ReviewFixTests : public GuiTest {
     Q_OBJECT
 
@@ -49,6 +51,48 @@ private slots:
         doc->setTween(0, 0, true, 0, 12);
         doc->setHold(0, 1);
         QVERIFY(!doc->tween(0, 0).on);
+    }
+
+    void copiedFramesAreSavedOnceAndComeBack()
+    {
+        Stroke line;
+        line.path.moveTo(10, 10);
+        for (int i = 0; i < 200; ++i)
+            line.path.lineTo(10 + i, 10 + (i % 7));
+        doc->strokes().append(line);
+        QTemporaryDir dir;
+        QString error;
+        const QString one = dir.filePath("one.drift"), many = dir.filePath("many.drift");
+        QVERIFY(doc->save(one, &error));
+        for (int i = 0; i < 30; ++i)
+            doc->addFrame(true);
+        QVERIFY(doc->save(many, &error));
+        QVERIFY(QFileInfo(many).size() < 2 * QFileInfo(one).size());
+        Document back;
+        QVERIFY2(back.load(many, &error), qPrintable(error));
+        QCOMPARE(back.frameCount(), 31);
+        for (int f = 0; f < 31; ++f)
+            QVERIFY(sameFrame(back.drawing(0, f), doc->drawing(0, f)));
+        QCOMPARE(back.drawing(0, 30).constData(), back.drawing(0, 0).constData());
+    }
+
+    // What the eraser leaves after a long drag is the same as the whole trail rubbed out at once.
+    void aLongEraserDragRubsOutItsWholeTrail()
+    {
+        Stroke line;
+        line.path.moveTo(100, 200);
+        line.path.lineTo(500, 200);
+        doc->strokes().append(line);
+        canvas->setTool(Tool::Eraser);
+        geo::Poly trail;
+        for (int x = 200; x <= 400; x += 10)
+            trail.append(QPointF(x, 200));
+        drag(canvas, trail);
+        const QVector<geo::Poly> left = geo::flatten(doc->strokes()[0].path, 0.1);
+        QCOMPARE(left.size(), 2);                                   // the two ends
+        QVERIFY(left[0].last().x() < 200 && left[1].first().x() > 400);
+        QVERIFY(doc->undo());                                       // the whole drag is one step
+        QCOMPARE(geo::flatten(doc->strokes()[0].path, 0.1).size(), 1);
     }
 };
 

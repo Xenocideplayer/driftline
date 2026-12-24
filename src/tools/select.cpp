@@ -778,7 +778,9 @@ void SelectTool::paint(QPainter &p, const QRectF &)
     p.setRenderHint(QPainter::Antialiasing);
     p.setBrush(Qt::NoBrush);
     const Frame &frame = drawing();
-    for (int i : m_selected) {
+    // With a great many picked, tracing each on every mouse move drags; the box says enough.
+    const bool trace = m_selected.size() <= 300;
+    for (int i : trace ? m_selected : QVector<int>()) {
         p.setPen(thin(Qt::white, 3));        // a pale edge first, so the dashes show on dark shapes too
         p.drawPath(frame[i].path);
         p.setPen(thin(Teal, 1.5, Qt::DashLine));

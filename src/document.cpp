@@ -1432,10 +1432,26 @@ bool Document::saveCopy(const QString &file, QString *error) const
         sounds.append(QJsonObject{{"name", s.name}, {"start", s.start}, {"volume", s.volume},
                                   {"data", QString::fromLatin1(s.data.toBase64())}});
     QJsonArray layers;
+    QHash<const Stroke *, int> written;      // drawings shared between frames are written once, then by number
+    int distinct = 0;
+    bool repeats = false;
     for (const Layer &l : std::as_const(m_layers)) {
         QJsonArray frames;
-        for (const Frame &frame : l.frames)
-            frames.append(frameToJson(frame, &pictures, ids));
+        for (const Frame &frame : l.frames) {
+            const auto before = frame.isEmpty() ? written.constEnd() : written.constFind(frame.constData());
+            if (before != written.constEnd()) {
+                frames.append(before.value());
+                repeats = true;
+                continue;
+            }
+            const QJsonArray drawn = frameToJson(frame, &pictures, ids);
+            if (!drawn.isEmpty()) {
+                if (!frame.isEmpty())
+                    written.insert(frame.constData(), distinct);
+                ++distinct;
+            }
+            frames.append(drawn);
+        }
         QJsonObject o{{"name", l.name}, {"visible", l.visible}, {"locked", l.locked},
                       {"still", l.still}, {"frames", frames}};
         QJsonArray tweens;             // only the frames that have something to say: [frame, on, ease]
@@ -1467,7 +1483,7 @@ bool Document::saveCopy(const QString &file, QString *error) const
         }
         images.append(QString::fromLatin1(png.toBase64()));
     }
-    QJsonObject root{{"format", "driftline"}, {"version", 3}, {"fps", m_fps},
+    QJsonObject root{{"format", "driftline"}, {"version", repeats ? 4 : 3}, {"fps", m_fps},
                      {"page", QJsonArray{page.width(), page.height()}},
                      {"background", background.name(QColor::HexArgb)}, {"holds", holds}, {"layers", layers}};
     if (!images.isEmpty())
@@ -1511,7 +1527,7 @@ bool Document::load(const QString &file, QString *error)
                                                                            : "This is not a Driftline drawing.";
         return false;
     }
-    if (version > 3) {
+    if (version > 4) {
         *error = "This drawing was made with a newer Driftline.";
         return false;
     }
@@ -1550,6 +1566,7 @@ bool Document::load(const QString &file, QString *error)
             *error = damaged;
             return false;
         }
+        QVector<Frame> drawn;       // every drawing read so far, for frames that give one by its number
         for (const QJsonValue &lv : list) {
             const QJsonObject o = lv.toObject();
             Layer layer;
@@ -1564,9 +1581,18 @@ bool Document::load(const QString &file, QString *error)
             }
             for (const QJsonValue &fv : frames) {
                 Frame frame;
-                if (!frameFromJson(fv, pictures, &frame)) {
+                if (fv.isDouble() && version >= 4) {
+                    const int n = fv.toInt(-1);
+                    if (n < 0 || n >= drawn.size()) {
+                        *error = damaged;
+                        return false;
+                    }
+                    frame = drawn[n];
+                } else if (!frameFromJson(fv, pictures, &frame)) {
                     *error = damaged;
                     return false;
+                } else if (!fv.toArray().isEmpty()) {
+                    drawn.append(frame);
                 }
                 layer.frames.append(frame);
             }
