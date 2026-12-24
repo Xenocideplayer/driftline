@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Driftline
+GenericName=Drawing and Animation
+Comment=Draw and animate, one frame at a time
+Exec=driftline %f
+Icon=driftline
+Terminal=false
+Categories=Graphics;VectorGraphics;2DGraphics;Qt;
+MimeType=application/x-driftline;application/vnd.adobe.flash.movie;application/x-shockwave-flash;

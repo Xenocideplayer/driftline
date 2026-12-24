@@ -1,0 +1,10 @@
+The tool plug-in system is in the main folder.
+
+Read src/tool.h first (it explains how to write a tool), then src/tools/pencil.cpp and src/tools/eraser.cpp as
+worked examples. Placeholders to replace: src/tools/select.cpp, brush.cpp, shapes.cpp (Line, Rectangle, Oval),
+bucket.cpp, eyedropper.cpp. Keep each factory function (makeSelectTool, makeBrushTool, ...).
+
+Names, shortcuts, hints and toolbar order: src/tools/registry.cpp. Icons: src/icons.cpp. Shared settings
+(line colour, fill colour, thickness, brush size, close gaps, shape fill, corner radius...): ToolSettings in
+src/tool.h, reached as canvas->settings. In tests, pick a tool with canvas->setTool(Tool::Brush) and set
+options directly, e.g. canvas->settings.brushSize = 30.

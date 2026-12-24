@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Tells Linux desktops that .drift files are Driftline drawings. -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-driftline">
+    <comment>Driftline drawing</comment>
+    <sub-class-of type="application/json"/>
+    <icon name="driftline"/>
+    <glob pattern="*.drift"/>
+  </mime-type>
+</mime-info>
