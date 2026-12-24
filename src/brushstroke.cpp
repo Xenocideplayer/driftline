@@ -67,6 +67,16 @@ void smooth(Spine &s, int passes)
     }
 }
 
+// A thin part that lies wholly inside a fat part next to it counts as that fat: the paint is the same, and
+// a heavy dab that began lightly (as every pen stroke does) is not thinned down to its first touch.
+void swallow(Spine &s)
+{
+    for (int i = 1; i < s.c.size(); ++i)
+        s.r[i] = std::max(s.r[i], s.r[i - 1] - len(s.c[i] - s.c[i - 1]));
+    for (int i = s.c.size() - 2; i >= 0; --i)
+        s.r[i] = std::max(s.r[i], s.r[i + 1] - len(s.c[i] - s.c[i + 1]));
+}
+
 // Where the width jumps faster than the mark travels, the fat part would swallow the thin part whole.
 // Thinning the fat part into a taper keeps both sides of the outline well defined.
 void taper(Spine &s)
@@ -348,6 +358,7 @@ QPainterPath outline(const Trail &trail, int smoothing, double pixel, bool merge
         return dot(trail.first().pos, widest);
 
     Spine s = resample(trail, total, std::max(2 * pixel, widest / 6), thinnest);
+    swallow(s);
     smooth(s, 1 + smoothing / 8);
     taper(s);
 

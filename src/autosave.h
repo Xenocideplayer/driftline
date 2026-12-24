@@ -18,6 +18,7 @@ public:
     // A backup is written `pauseMs` after the last change, and at least every `longestMs` of non-stop work.
     Autosave(Document *doc, std::function<QString()> file, QObject *parent = nullptr, int pauseMs = 5000,
              int longestMs = 60000);
+    std::function<bool()> busy;      // true while the drawing holds an unfinished change
     ~Autosave() override;               // closing normally leaves no backup behind
 
     QString backupFile() const { return m_base + ".drift"; }
@@ -60,12 +61,14 @@ private:
     void write();
     void removeBackup();
     void setTrouble(const QString &reason);
+    void dropRecovered();
 
     Document *m_doc;
     std::function<QString()> m_file;
     QString m_base;                     // the backup's path without its ending
     QLockFile m_lock;                   // held while this window has a backup
     Snapshot m_written;                 // what the backup holds
+    QVector<Found> m_recovered;         // brought back, and kept until the drawing is safe again
     QString m_trouble;                  // why the last backup failed; empty while they work
     int m_generation = 0;               // goes up when backups are dropped, so late results are ignored
     QTimer m_pause, m_longest;

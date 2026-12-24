@@ -5,6 +5,7 @@
 #include "geometry.h"
 #include "tool.h"
 
+#include <QElapsedTimer>
 #include <QPixmap>
 #include <QTimer>
 #include <QVariantAnimation>
@@ -21,7 +22,7 @@ struct OnionSkin {
 class Canvas : public QWidget {
     Q_OBJECT
 public:
-    static constexpr double MinZoom = 0.05;
+    static constexpr double MinZoom = 0.01;     // small enough for Fit page to show the largest page whole
     static constexpr double MaxZoom = 10000;
 
     explicit Canvas(Document *doc, QWidget *parent = nullptr);
@@ -31,6 +32,9 @@ public:
     ToolSettings settings;
     void setLineColor(const QColor &color);    // these two also tell the active tool and the window
     void setFillColor(const QColor &color);
+    // 'L' or 'F' while one of those two is telling the tool, 0 otherwise: that colour was chosen just now,
+    // even when it is the colour that was set already.
+    char colorChosen = 0;
     void settingsEdited();                     // call after changing `settings` on the person's behalf
 
     const OnionSkin &onion() const { return m_onion; }
@@ -124,6 +128,7 @@ private:
     void dropPictures(const QMimeData *data, QPointF screen);
     void stopSettling();
     void advance();
+    void restartClock();
 
     Document *m_doc;
     std::vector<std::unique_ptr<CanvasTool>> m_tools;    // one per Tool, in enum order
@@ -135,6 +140,9 @@ private:
 
     // Playback only changes what is shown; the drawing itself is left alone.
     QTimer m_play;
+    QElapsedTimer m_clock;       // since playback started (or the speed changed)
+    qint64 m_ticked = 0;         // ticks shown since then
+    int m_clockFps = 12;
     int m_playFrame = 0;
     int m_ticksLeft = 1;         // how much longer the playing frame is held
     bool m_loop = true;

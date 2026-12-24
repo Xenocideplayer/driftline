@@ -60,6 +60,39 @@ void colorAttributes(QXmlStreamWriter &xml, const QString &what, const QColor &c
         xml.writeAttribute(what + "-opacity", num(color.alphaF()));
 }
 
+// The app blends a gradient's colours each weighted by how solid it is, so a colour fading away keeps its hue. SVG
+// blends colour and see-throughness separately, so where those would differ extra stops spell out the blend.
+QGradientStops svgStops(const QGradientStops &stops)
+{
+    QGradientStops out;
+    const auto add = [&out](double at, const QColor &color) {
+        if (out.isEmpty() || out.last().first != at || out.last().second != color)
+            out.append({at, color});
+    };
+    for (int i = 0; i + 1 < stops.size(); ++i) {
+        const double from = stops[i].first, to = stops[i + 1].first;
+        QColor a = stops[i].second, b = stops[i + 1].second;
+        const int solidA = a.alpha(), solidB = b.alpha();
+        const bool differs = solidA != solidB && a.rgb() != b.rgb();
+        // A colour that cannot be seen takes its partner's hue, and then the two blends agree.
+        if (differs && solidA == 0)
+            a = QColor(b.red(), b.green(), b.blue(), 0);
+        if (differs && solidB == 0)
+            b = QColor(a.red(), a.green(), a.blue(), 0);
+        add(from, a);
+        if (differs && solidA && solidB) {
+            for (int k = 1; k < 16; ++k) {
+                const double t = k / 16.0, wa = (1 - t) * solidA, wb = t * solidB, sum = wa + wb;
+                add(from + (to - from) * t,
+                    QColor(qRound((a.red() * wa + b.red() * wb) / sum), qRound((a.green() * wa + b.green() * wb) / sum),
+                           qRound((a.blue() * wa + b.blue() * wb) / sum), qRound(sum)));
+            }
+        }
+        add(to, b);
+    }
+    return out.isEmpty() ? stops : out;
+}
+
 class SvgWriter {
 public:
     SvgWriter(QByteArray *out) : m_buffer(out), m_xml(&m_buffer) { m_buffer.open(QIODevice::WriteOnly); }
@@ -236,7 +269,7 @@ void SvgWriter::shapes(const Frame &frame, const Document &doc, int level)
             continue;
         }
         const Symbol *found = doc.symbol(s.use->symbol);
-        if (!found || level >= Document::MaxSymbolDepth)
+        if (!found || level > Document::MaxSymbolDepth)
             continue;
         m_xml.writeStartElement("g");
         m_xml.writeAttribute("transform", matrix(s.use->place));
@@ -290,7 +323,7 @@ void SvgWriter::gradient(const QGradient *g, const QTransform &transform, const 
         m_xml.writeAttribute("gradientTransform", matrix(transform));
     if (g->spread() != QGradient::PadSpread)
         m_xml.writeAttribute("spreadMethod", g->spread() == QGradient::RepeatSpread ? "repeat" : "reflect");
-    for (const QGradientStop &stop : g->stops()) {
+    for (const QGradientStop &stop : svgStops(g->stops())) {
         m_xml.writeEmptyElement("stop");
         m_xml.writeAttribute("offset", num(stop.first));
         colorAttributes(m_xml, "stop", stop.second);

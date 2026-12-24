@@ -80,8 +80,11 @@ Canvas::Canvas(Document *doc, QWidget *parent) : QWidget(parent), m_doc(doc)
     connect(&m_play, &QTimer::timeout, this, &Canvas::advance);
     connect(doc, &Document::changed, this, [this] {
         if (isPlaying()) {
-            m_play.setInterval(1000 / m_doc->fps());
+            if (m_doc->fps() != m_clockFps)
+                restartClock();
             m_playFrame = std::min(m_playFrame, m_doc->frameCount() - 1);
+            if (m_doc->frameCount() < 2)     // a new drawing took its place: one frame cannot play
+                stopPlayback();
         }
         stopSettling();
         active()->documentChanged();
@@ -122,7 +125,9 @@ void Canvas::setLineColor(const QColor &color)
 {
     settings.color = color;
     settings.shapeLine = true;
+    colorChosen = 'L';
     settingsEdited();
+    colorChosen = 0;
     emit settingsChanged();
 }
 
@@ -131,8 +136,10 @@ void Canvas::setFillColor(const QColor &color)
     settings.fillColor = color;
     settings.shapeFill = true;
     settings.fillStyle.kind = FillStyle::Plain;      // picking one colour means one colour
+    colorChosen = 'F';
     settingsEdited();
     sel::setFill(this, false);      // also when it is the colour already chosen, but the picked shape is blended
+    colorChosen = 0;
     emit settingsChanged();
 }
 
@@ -183,7 +190,10 @@ void Canvas::zoomAt(QPointF screen, double factor)
     m_zoom = qBound(MinZoom, m_zoom * factor, MaxZoom);
     m_offset = screen - anchor * m_zoom;
     m_userView = true;
+    m_pointer.doc = toDoc(m_pointer.screen);
     if (m_zoom != before) {
+        if (m_drag == Drag::Tool)
+            pointing()->drag(m_pointer);
         emit zoomChanged(m_zoom);
         emit acted("zoom");
     }
@@ -465,9 +475,19 @@ void Canvas::wheelEvent(QWheelEvent *e)
 {
     if (e->modifiers() & Qt::ShiftModifier) {
         m_offset += QPointF(e->angleDelta().y() + e->angleDelta().x(), 0) / 2;
+        // The page slid along under a pointer that stayed put: a drag in progress is now somewhere else on it.
+        if (m_drag == Drag::Tool) {
+            m_pointer = pointerAt(m_pointer.screen, m_pointer.mods);
+            pointing()->drag(m_pointer);
+        }
+        m_userView = true;      // as with dragging the page: a resized window must not snap it back
         update();
-    } else {
+    } else if (e->angleDelta().y() != 0) {
         zoomAt(e->position(), std::pow(1.0015, e->angleDelta().y()));
+    } else if (e->angleDelta().x() != 0) {
+        m_offset.rx() += e->angleDelta().x() / 2.0;
+        m_userView = true;
+        update();
     }
     e->accept();
 }
@@ -478,6 +498,13 @@ bool Canvas::event(QEvent *e)
     // In the middle of a drag no menu shortcut fires.
     if (e->type() == QEvent::ShortcutOverride
         && (m_drag != Drag::None || (!isPlaying() && active()->wantsKey(static_cast<QKeyEvent *>(e))))) {
+        e->accept();
+        return true;
+    }
+    // Alt pressed and let go during a drag reshapes what is being drawn; it must not also open the menu bar,
+    // which would take the keyboard away from the page.
+    if (e->type() == QEvent::ShortcutOverride && m_drag == Drag::Tool
+        && static_cast<QKeyEvent *>(e)->key() == Qt::Key_Alt) {
         e->accept();
         return true;
     }
@@ -613,10 +640,14 @@ void Canvas::play()
         return;
     cancelDrag();
     stopSettling();
+    // The tool lets go of what it had picked: nothing shows as picked while the frames go by, so a colour
+    // chosen meanwhile must not quietly change a shape on a frame that is not on the page.
+    active()->deactivate();
+    active()->activate();
     // Play from the frame you are on; from the start if you are at the end.
     m_playFrame = m_doc->current() == m_doc->frameCount() - 1 ? 0 : m_doc->current();
     m_ticksLeft = m_doc->hold(m_playFrame);
-    m_play.start(1000 / m_doc->fps());
+    restartClock();
     emit playingChanged(true);
     emit frameShown(m_playFrame);
     emit acted("play");
@@ -636,8 +667,25 @@ void Canvas::stopPlayback()
 
 void Canvas::togglePlayback() { isPlaying() ? stopPlayback() : play(); }
 
+// Ticks are timed from when the clock started, so whole-millisecond timers do not add up to a faster film.
+void Canvas::restartClock()
+{
+    m_clock.restart();
+    m_ticked = 0;
+    m_clockFps = m_doc->fps();
+    m_play.setTimerType(Qt::PreciseTimer);
+    m_play.start(1000 / m_clockFps);
+}
+
 void Canvas::advance()
 {
+    ++m_ticked;
+    qint64 wait = (m_ticked + 1) * 1000 / m_clockFps - m_clock.elapsed();
+    if (wait < -250) {              // far behind: carry on from here rather than rushing to catch up
+        restartClock();
+        wait = 1000 / m_clockFps;
+    }
+    m_play.setInterval(int(qMax<qint64>(1, wait)));
     if (--m_ticksLeft > 0) {     // this frame is held for longer
         if (frameMoves(*m_doc, m_playFrame))
             update();

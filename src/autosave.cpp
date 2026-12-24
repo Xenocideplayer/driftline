@@ -40,6 +40,7 @@ Autosave::Autosave(Document *doc, std::function<QString()> file, QObject *parent
     connect(&m_pause, &QTimer::timeout, this, &Autosave::write);
     connect(&m_longest, &QTimer::timeout, this, &Autosave::write);
     connect(doc, &Document::changed, this, &Autosave::drawingChanged);
+    connect(doc, &Document::statusChanged, this, &Autosave::drawingChanged);
 }
 
 Autosave::~Autosave()
@@ -87,6 +88,10 @@ void Autosave::write()
 {
     m_pause.stop();
     m_longest.stop();
+    if (busy && busy()) {       // half-way through a drag: wait until it is finished
+        m_pause.start();
+        return;
+    }
     const Snapshot s = snapshot();
     if (!m_doc->isModified() || alreadyWritten(s))
         return;
@@ -111,8 +116,15 @@ void Autosave::write()
         else if (error.isEmpty())
             error = "The backup could not be written.";
         QMetaObject::invokeMethod(this, [this, generation, error] {      // back on the window's thread
-            if (generation == m_generation)
-                setTrouble(error);
+            if (generation != m_generation)
+                return;
+            setTrouble(error);
+            if (error.isEmpty()) {
+                dropRecovered();
+            } else {
+                m_written = Snapshot();     // try again later, even if nothing else is drawn
+                m_longest.start();
+            }
         }, Qt::QueuedConnection);
     });
 }
@@ -123,6 +135,7 @@ void Autosave::removeBackup()
     m_longest.stop();
     ++m_generation;
     setTrouble(QString());              // nothing is waiting to be backed up any more
+    dropRecovered();                    // saved, or given up on purpose
     if (!m_lock.isLocked()) {
         m_written = Snapshot();
         return;
@@ -132,6 +145,13 @@ void Autosave::removeBackup()
     QFile::remove(beside(backupFile(), ".json"));
     m_lock.unlock();
     m_written = Snapshot();
+}
+
+void Autosave::dropRecovered()
+{
+    for (const Found &found : std::as_const(m_recovered))
+        discard(found);
+    m_recovered.clear();
 }
 
 void Autosave::setTrouble(const QString &reason)
@@ -199,12 +219,10 @@ bool Autosave::restore(const Found &found, QString *error)
         return false;
     m_doc->adopt(saved.layers(), holdsOf(saved), saved.page, saved.background, saved.fps(), saved.symbols(),
                  saved.sounds());
-    // The old backup goes only once this window has written its own. That waits a moment, so the
-    // caller can first say where the drawing lives.
-    QTimer::singleShot(0, this, [this, found] {
-        write();
-        m_pool.start([found] { discard(found); });
-    });
+    // The old backup goes only once this window has written its own, or the drawing has been saved. The
+    // writing waits a moment, so the caller can first say where the drawing lives.
+    m_recovered.append(found);
+    QTimer::singleShot(0, this, &Autosave::write);
     return true;
 }
 

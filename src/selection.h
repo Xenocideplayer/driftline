@@ -48,5 +48,7 @@ void select(Canvas *canvas, const QVector<int> &shapes);
 
 // Fills the picked shapes the way the fill settings say. join: one undo step with the change before.
 void setFill(Canvas *canvas, bool join);
+// A slider was let go: the next thickness change to what is picked is an undo step of its own.
+void endSlide(Canvas *canvas);
 
 } // namespace sel

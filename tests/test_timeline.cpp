@@ -457,6 +457,73 @@ private slots:
         shot("timeline-longest");
     }
 
+    void namesAreShownAsTyped()
+    {
+        const QString odd = "<b>S&k</b>";
+        doc->renameLayer(0, odd);
+        auto *name = layerRow(0)->findChild<QLabel *>("layerName");
+        QCOMPARE(name->text(), odd);
+        // Every character is drawn: read as formatting, the label would want less room than the letters need.
+        QVERIFY(name->sizeHint().width() >= name->fontMetrics().horizontalAdvance(odd));
+        QVERIFY(name->toolTip().startsWith("&lt;b&gt;S&amp;k&lt;/b&gt;<br>"));
+        QVERIFY(name->toolTip().endsWith("Double-click to rename"));
+    }
+
+    void typedNameSurvivesAClickElsewhere()
+    {
+        auto *name = layerRow(0)->findChild<QLabel *>("layerName");
+        auto *edit = layerRow(0)->findChild<QLineEdit *>();
+        // Buttons that take no keyboard focus still finish the name before doing their own job.
+        QTest::mouseDClick(name, Qt::LeftButton);
+        edit->setText("Hills");
+        QTest::mouseClick(edit, Qt::LeftButton);                    // a click inside the box is still typing
+        QVERIFY(!edit->isHidden());
+        QTest::mouseClick(button("New frame"), Qt::LeftButton);
+        QCOMPARE(doc->layers()[0].name, QString("Hills"));
+        QCOMPARE(doc->frameCount(), 2);
+        QVERIFY(edit->isHidden());
+        QCOMPARE(QApplication::focusWidget(), canvas);
+
+        QTest::mouseDClick(name, Qt::LeftButton);
+        edit->setText("Clouds");
+        QTest::mouseClick(toggle(0, "eye"), Qt::LeftButton);
+        QCOMPARE(doc->layers()[0].name, QString("Clouds"));
+        QVERIFY(!doc->layers()[0].visible);
+        QVERIFY(edit->isHidden());
+
+        // When the drawing changes some other way the box is put away, and the keyboard goes back to the page
+        // instead of to a button that Space would then press.
+        QTest::mouseDClick(name, Qt::LeftButton);
+        edit->setText("Dropped");
+        QCOMPARE(QApplication::focusWidget(), edit);
+        canvas->addFrame(false);
+        QVERIFY(edit->isHidden());
+        QCOMPARE(doc->layers()[0].name, QString("Clouds"));
+        QCOMPARE(QApplication::focusWidget(), canvas);
+    }
+
+    void draggingPastTheEdgeScrollsAlong()
+    {
+        makeFrames(40);
+        canvas->goToFrame(0);
+        QTest::qWait(50);
+        QScrollBar *bar = row()->horizontalScrollBar();
+        QCOMPARE(bar->value(), 0);
+        const int showing = row()->viewport()->width() / 90;
+        const QPoint start = row()->cellRect(0).center();
+        const QPoint edge(row()->viewport()->width() - 5, start.y());
+        rowMouse(QEvent::MouseButtonPress, start);
+        rowMouse(QEvent::MouseMove, start + QPoint(30, 0));
+        rowMouse(QEvent::MouseMove, edge);
+        QTRY_VERIFY(bar->value() > 400);                            // waiting at the end moves the row along
+        rowMouse(QEvent::MouseButtonRelease, edge);
+        QVERIFY2(doc->current() > showing, qPrintable(QString::number(doc->current())));
+        QCOMPARE(order()[doc->current()], 0);                       // the first frame landed beyond what was showing
+        const int there = bar->value();
+        QTest::qWait(150);
+        QCOMPARE(bar->value(), there);                              // and the row stops once the frame is dropped
+    }
+
     void panelStaysCompact()
     {
         auto *strip = window->findChild<FrameStrip *>();
@@ -502,6 +569,7 @@ private slots:
         canvas->goToFrame(58);
         canvas->goToFrame(59);
 
+        qInfo() << "DBG" << window->minimumSizeHint() << window->width(); for (QWidget *w : window->findChildren<QWidget *>()) if (w->minimumSizeHint().width() > 300 || w->minimumWidth() > 300) qInfo() << "DBG" << w->metaObject()->className() << w->objectName() << w->minimumSizeHint().width() << w->minimumWidth() << w->isVisible() << w->parentWidget()->metaObject()->className();
         window->resize(1000, 760);
         QTest::qWait(100);
         QCOMPARE(window->width(), 1000);                            // nothing forces the window wider

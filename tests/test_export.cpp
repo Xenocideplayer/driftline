@@ -210,6 +210,29 @@ private slots:
         QVERIFY(delays[4] == 29 || delays[4] == 30);
     }
 
+    void gifAt60FramesASecondKeepsItsLength()
+    {
+        Document doc;
+        doc.setPage({100, 100}, Cream);
+        for (int f = 0; f < 60; ++f) {
+            if (f)
+                doc.addFrame(false);
+            doc.strokes() = {box({double(f), 10, 20, 20}, Red)};
+        }
+        doc.setFps(60);
+        QTemporaryDir dir;
+        QString error;
+        QVERIFY2(exportGif(doc, dir.filePath("fast.gif"), {}, &error), qPrintable(error));
+        QVector<int> delays;
+        const QVector<QImage> frames = readFrames(dir.filePath("fast.gif"), &delays);
+        QCOMPARE(std::accumulate(delays.begin(), delays.end(), 0), 1000);   // one second, not 1.2
+        for (int d : std::as_const(delays))
+            QVERIFY(d >= 20);                              // players slow anything quicker right down
+        QCOMPARE(frames.size(), delays.size());
+        QVERIFY(frames.size() < 60 && frames.size() >= 45);
+        QCOMPARE(frames.last().pixelColor(70, 20), Red);   // the last picture is always there
+    }
+
     void gifKeepsFlatColoursAmongMany()
     {
         Document doc;
@@ -487,6 +510,28 @@ private slots:
         QCOMPARE(clear.pixelColor(400 + 25, 150 + 25).alpha(), 0);
     }
 
+    void svgFadesGradientsAsThePageDoes()
+    {
+        Document doc;
+        Stroke s = box({0, 0, 100, 100}, Red);
+        QLinearGradient g(0, 0, 100, 0);
+        g.setColorAt(0, QColor(255, 0, 0));
+        g.setColorAt(0.5, QColor(0, 0, 255, 0));    // hidden blue: the red must not turn purple on its way out
+        g.setColorAt(1, QColor(0, 255, 0, 100));
+        s.brush = QBrush(g);
+        doc.strokes() = {s};
+        QByteArray svg = svgOfFrame(doc, 0, true);
+        QVERIFY(!svg.contains("#0000ff"));
+        QVERIFY(svg.contains("stop-color=\"#ff0000\" stop-opacity=\"0\""));
+        QVERIFY(svg.contains("stop-color=\"#00ff00\" stop-opacity=\"0\""));
+
+        // Partly see-through at both ends: the solid red counts for more than the faint blue.
+        g.setStops({{0, QColor(255, 0, 0)}, {1, QColor(0, 0, 255, 51)}});
+        doc.strokes()[0].brush = QBrush(g);
+        svg = svgOfFrame(doc, 0, true);
+        QVERIFY(svg.contains("offset=\"0.5\" stop-color=\"#d5002b\" stop-opacity=\"0.6\""));
+    }
+
     void svgDescribesEveryShape()
     {
         Document doc;
@@ -553,17 +598,17 @@ private slots:
         QCOMPARE(linear.value("x2").toString(), QString("100"));
         QCOMPARE(linear.value("gradientTransform").toString(), QString("matrix(2 0 0 1 30 200)"));
         QCOMPARE(linear.value("spreadMethod").toString(), QString("reflect"));
-        QCOMPARE(stops.size(), 4);
+        QCOMPARE(stops.size(), 19);                        // the fading blend is spelled out in 17
         QCOMPARE(stops[0].value("offset").toString(), QString("0"));
         QCOMPARE(stops[0].value("stop-color").toString(), QString("#ff7800"));
-        QCOMPARE(stops[1].value("stop-color").toString(), QString("#1428a0"));
-        QCOMPARE(stops[1].value("stop-opacity").toString(), QString("0.2"));
+        QCOMPARE(stops[16].value("stop-color").toString(), QString("#1428a0"));
+        QCOMPARE(stops[16].value("stop-opacity").toString(), QString("0.2"));
 
         QCOMPARE(paths[2].value("fill").toString(), QString("url(#%1)").arg(radial.value("id").toString()));
         QCOMPARE(radial.value("cx").toString(), QString("330"));
         QCOMPARE(radial.value("r").toString(), QString("30"));
         QCOMPARE(radial.value("fx").toString(), QString("320"));
-        QCOMPARE(stops[3].value("stop-color").toString(), QString("#ffc800"));
+        QCOMPARE(stops[18].value("stop-color").toString(), QString("#ffc800"));
         QVERIFY(linear.value("id") != radial.value("id"));
 
         QCOMPARE(paths[3].value("fill").toString(), QString("url(#%1)").arg(pattern.value("id").toString()));

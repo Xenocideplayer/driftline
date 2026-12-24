@@ -44,6 +44,64 @@ QColor exported(const Document &doc, int x, int y)
 class ModelTests : public GuiTest {
     Q_OBJECT
 private slots:
+    void aPictureIsKeptOnceHoweverOftenItIsPasted()
+    {
+        QImage photo(64, 48, QImage::Format_ARGB32_Premultiplied);
+        for (int y = 0; y < photo.height(); ++y)
+            for (int x = 0; x < photo.width(); ++x)
+                photo.setPixelColor(x, y, QColor(x * 4, y * 5, 90, 40 + x * 3));
+        Stroke box = block({10, 10, 64, 48}, Qt::gray);
+        box.brush = QBrush(photo);
+        put(doc, {box});
+        const auto keyOf = [this](int shape) {
+            return std::as_const(*doc).strokes()[shape].brush.textureImage().cacheKey();
+        };
+        const auto paste = [this](const QByteArray &bytes) {
+            Frame shapes;
+            QVector<Symbol> symbols;
+            QVERIFY(Document::unpack(bytes, &shapes, &symbols));
+            QCOMPARE(doc->pasteShapes(shapes, symbols), 1);
+        };
+        const QByteArray copied = doc->pack(std::as_const(*doc).strokes());
+        paste(copied);
+        paste(copied);
+        QCOMPARE(keyOf(1), photo.cacheKey());
+        QCOMPARE(keyOf(2), photo.cacheKey());
+
+        // Cut, then paste on another frame: the drawing no longer shows it, but it is still the same one.
+        doc->addFrame(false);
+        put(doc, {});
+        doc->setCurrent(0);
+        put(doc, {});
+        doc->setCurrent(1);
+        paste(copied);
+        QCOMPARE(keyOf(0), photo.cacheKey());
+
+        // The same picture brought in afresh, and a different one of the same size.
+        QImage other = photo;
+        other.setPixelColor(0, 0, Qt::red);
+        Stroke again = box, different = box;
+        again.brush = QBrush(photo.copy());
+        different.brush = QBrush(other);
+        Frame arriving{again, different};
+        doc->sharePictures(&arriving);
+        QCOMPARE(arriving[0].brush.textureImage().cacheKey(), photo.cacheKey());
+        QCOMPARE(arriving[1].brush.textureImage().cacheKey(), other.cacheKey());
+
+        // A file holding the same picture twice, as older versions wrote, opens it once.
+        QTemporaryDir dir;
+        const QString file = dir.filePath("twice.drift");
+        Stroke twin = box;
+        twin.brush = QBrush(photo.copy());
+        put(doc, {box, twin});
+        QString error;
+        QVERIFY2(doc->save(file, &error), qPrintable(error));
+        QVERIFY2(doc->load(file, &error), qPrintable(error));
+        doc->setCurrent(1);
+        QCOMPARE(std::as_const(*doc).strokes().size(), 2);
+        QCOMPARE(keyOf(0), keyOf(1));
+    }
+
     void lineStylesPaintAndAreKept()
     {
         Stroke flat = line({100, 100}, {300, 100}, Qt::black, 40);

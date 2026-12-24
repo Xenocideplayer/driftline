@@ -1217,6 +1217,125 @@ private slots:
         QLoggingCategory::setFilterRules(QString());
     }
 
+    // Small files built to make the reader work for ever or take all the memory.
+    void hostileMoviesFinishQuickly()
+    {
+        SwfMovie movie;
+        QString error;
+        QElapsedTimer timer;
+        auto quick = [&](const char *what, const Swf &tags) {
+            timer.start();
+            readSwf(wrap(tags, true), &movie, &error);
+            qInfo() << what << timer.elapsed() << "ms";
+            return timer.elapsed() < 20000;
+        };
+
+        // A fill with a great many edges that all start at one point.
+        Swf dots;
+        dots.u16(1);
+        dots.rect(100, 100);
+        dots.u8(1); dots.u8(0); dots.rgba(255, 0, 0);
+        dots.u8(0);
+        dots.ub(2, 4); dots.ub(2, 4);
+        dots.moveTo(0, 0, 0, 1, 0);
+        for (int i = 0; i < 190000; ++i) {
+            dots.ub(3, 2); dots.ub(0, 4); dots.ub(1, 1); dots.ub(0, 2); dots.ub(0, 2);
+        }
+        dots.ub(0, 6);
+        Swf one;
+        for (int id = 1; id <= 10; ++id) {
+            dots.bytes[0] = char(id);
+            one.tag(32, dots);
+        }
+        one.tag(26, place(0x06, 1, 1, 0, 0));
+        one.tag(1, Swf());
+        QVERIFY(quick("edges at one point", one));
+
+        // Clips holding thousands of clips holding thousands of nothing.
+        auto clip = [](int id, int of) {
+            Swf s;
+            s.u16(id);
+            s.u16(1);
+            for (int d = 1; d <= 3000; ++d)
+                s.tag(26, place(0x06, d, of, 0, 0));
+            s.tag(1, Swf());
+            s.tag(0, Swf());
+            return s;
+        };
+        Swf nothing;
+        nothing.tag(39, clip(1, 99));
+        nothing.tag(39, clip(2, 1));
+        nothing.tag(39, clip(3, 2));
+        nothing.tag(26, place(0x06, 1, 3, 0, 0));
+        nothing.tag(26, place(0x06, 2, 3, 0, 0));
+        nothing.tag(1, Swf());
+        QVERIFY(quick("clips of nothing", nothing));
+
+        // So many items over so many frames that a narrow count of them would wrap round.
+        Swf wide;
+        for (int d = 1; d <= 65000; ++d)
+            wide.tag(26, place(0x06, d, 99, 0, 0));
+        for (int i = 0; i < 40000; ++i) {
+            wide.tag(26, place(0x05, 1, 0, i, 0));
+            wide.tag(1, Swf());
+        }
+        QVERIFY(quick("many items, many frames", wide));
+        QVERIFY(movie.holds.size() < 100);
+
+        // A shape tween with tens of thousands of fills, shown at a new point on every frame.
+        Swf morph;
+        morph.u16(1);
+        morph.rect(100, 100);
+        morph.rect(100, 100);
+        morph.u32(0);
+        morph.u8(0xff); morph.u16(60000);
+        for (int i = 0; i < 60000; ++i) {
+            morph.u8(0); morph.rgba(1, 2, 3); morph.rgba(4, 5, 6);
+        }
+        morph.u8(0);
+        morph.u8(0); morph.u8(0); morph.u8(0); morph.u8(0);
+        Swf tween;
+        tween.tag(46, morph);
+        tween.tag(26, place(0x16, 1, 1, 0, 0, 1));
+        for (int i = 0; i < 20000; ++i) {
+            tween.tag(26, place(0x15, 1, 0, 0, 0, i + 2));
+            tween.tag(1, Swf());
+        }
+        QVERIFY(quick("tween with many fills", tween));
+
+        // Tens of thousands of masks.
+        Swf masks;
+        masks.tag(32, testShape(1));
+        for (int d = 1; d <= 30000; ++d)
+            masks.tag(26, place(0x46, d, 99, 0, 0, 65000));
+        for (int d = 30001; d <= 60000; ++d)
+            masks.tag(26, place(0x06, d, 1, 0, 0));
+        masks.tag(1, Swf());
+        QVERIFY(quick("many masks", masks));
+
+        // Thousands of long text boxes.
+        const QByteArray words = QByteArray("a ").repeated(4000);
+        const Swf box = textBox(2, 1, words.constData(), true);
+        Swf boxes;
+        boxes.tag(48, squareFont(1));
+        for (int i = 0; i < 3000; ++i)
+            boxes.tag(37, box);
+        boxes.tag(1, Swf());
+        QVERIFY(quick("many text boxes", boxes));
+
+        // Big shared picture tables read again for thousands of tiny pictures.
+        Swf tables;
+        tables.add(QByteArray(8 * 1024 * 1024, 'x'));
+        Swf shared;
+        shared.tag(8, tables);
+        Swf tiny;
+        tiny.u16(1); tiny.u16(0);
+        for (int i = 0; i < 20000; ++i)
+            shared.tag(6, tiny);
+        shared.tag(1, Swf());
+        QVERIFY(quick("shared picture tables", shared));
+    }
+
     void importedShapesCanBeEditedAndSaved()
     {
         QTemporaryDir dir;

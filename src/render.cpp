@@ -35,7 +35,7 @@ static void paintLevel(QPainter &painter, const Frame &frame, const QRectF &visi
             const QTransform back = s.use->place.inverted(&invertible);
             // Lines in a copy that was stretched a long way can reach a little past its box.
             const double spill = box.width() + box.height();
-            if (!found || !invertible || level >= Document::MaxSymbolDepth
+            if (!found || !invertible || level > Document::MaxSymbolDepth
                 || !box.adjusted(-spill, -spill, spill, spill).intersects(visible))
                 continue;
             painter.save();
@@ -68,7 +68,7 @@ void paintShapes(QPainter &painter, const Frame &frame, const QRectF &visible, c
 QImage renderFrame(const Document &doc, int frame, QSize pixels, bool transparentBackground, int tick)
 {
     QImage image(pixels, QImage::Format_ARGB32_Premultiplied);
-    image.fill(transparentBackground ? QColor(Qt::transparent) : doc.background);
+    image.fill(transparentBackground ? QColor(Qt::transparent) : QColor(doc.background.rgb()));
     QPainter p(&image);
     p.setRenderHint(QPainter::Antialiasing);
     p.scale(pixels.width() / doc.page.width(), pixels.height() / doc.page.height());
@@ -157,7 +157,7 @@ bool exportSheet(const Document &doc, const QString &path, const ExportOptions &
     if (!error->isEmpty())
         return false;
     QImage sheet(size, QImage::Format_ARGB32_Premultiplied);
-    sheet.fill(options.transparent ? QColor(Qt::transparent) : doc.background);   // also any unused places
+    sheet.fill(options.transparent ? QColor(Qt::transparent) : QColor(doc.background.rgb()));   // also any unused places
     QPainter p(&sheet);
     const int across = sheetGrid(doc).width();
     const QVector<Moment> all = moments(doc);

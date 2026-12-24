@@ -1,5 +1,6 @@
 #include "layerlist.h"
 
+#include <QApplication>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
@@ -231,6 +232,7 @@ LayerList::Row LayerList::makeRow()
                        [this](int layer, bool on) { setStill(layer, on); });
     row.name = new QLabel;
     row.name->setObjectName("layerName");
+    row.name->setTextFormat(Qt::PlainText);     // a name such as <b> is shown as typed
     row.name->installEventFilter(this);
     line->addSpacing(3);
     line->addWidget(row.name, 1);
@@ -255,6 +257,13 @@ int LayerList::layerOf(const QObject *part) const
 
 bool LayerList::eventFilter(QObject *watched, QEvent *event)
 {
+    // A press anywhere else in the window keeps a name being typed, even on a button that takes no focus.
+    if (event->type() == QEvent::MouseButtonPress && watched->isWidgetType()
+        && static_cast<QWidget *>(watched)->window() == window()) {
+        for (int r = 0; r < m_rows.size(); ++r)
+            if (watched != m_rows[r].edit)
+                finishRename(m_rows.size() - 1 - r, true);
+    }
     const int layer = layerOf(watched);
     if (layer < 0)
         return false;
@@ -287,6 +296,7 @@ void LayerList::setStill(int layer, bool on)
                                 "drawing on every frame. Only the drawing you can see now is kept; the others are "
                                 "removed.\n\nYou can bring them back with Undo.").arg(l.name),
                         QMessageBox::NoButton, window());
+        box.setTextFormat(Qt::PlainText);
         QPushButton *keep = box.addButton("Keep only this drawing", QMessageBox::AcceptRole);
         box.addButton("Cancel", QMessageBox::RejectRole);
         box.exec();
@@ -308,6 +318,7 @@ void LayerList::startRename(int layer)
     row.edit->show();
     row.edit->setFocus();
     row.edit->selectAll();
+    qApp->installEventFilter(this);     // see eventFilter: a press elsewhere finishes the name
 }
 
 void LayerList::finishRename(int layer, bool keep)
@@ -317,6 +328,7 @@ void LayerList::finishRename(int layer, bool keep)
     const Row &row = m_rows[m_rows.size() - 1 - layer];
     if (row.edit->isHidden())
         return;             // not being renamed; hiding the box also reports "finished" once more
+    qApp->removeEventFilter(this);
     row.edit->hide();
     row.name->show();
     if (keep)
@@ -331,6 +343,8 @@ void LayerList::refresh()
         if (!row.edit->isHidden()) {
             row.edit->hide();
             row.name->show();
+            qApp->removeEventFilter(this);
+            m_canvas->setFocus();       // not whichever button happens to come next
         }
     }
     const QVector<Layer> &layers = m_doc->layers();
@@ -350,7 +364,7 @@ void LayerList::refresh()
         row.lock->setChecked(layer.locked);
         row.still->setChecked(layer.still);
         row.name->setText(row.name->fontMetrics().elidedText(layer.name, Qt::ElideRight, NameWidth));
-        row.name->setToolTip(layer.name + "\nDouble-click to rename");
+        row.name->setToolTip(layer.name.toHtmlEscaped() + "<br>Double-click to rename");
         if (row.box->property("current") != QVariant(index == current)) {
             row.box->setProperty("current", index == current);
             row.box->setStyleSheet(index == current ? "#layerRow { background: #d5eeee; border: 1px solid #008a8a; "

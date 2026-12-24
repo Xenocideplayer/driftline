@@ -43,6 +43,9 @@ void SoundLane::refresh()
                                       [&](const SoundClip &c) { return c.data.constData() == it.key(); });
         it = used ? std::next(it) : m_waves.erase(it);
     }
+    m_ticks = {0};
+    for (int i = 0; i < m_doc->frameCount(); ++i)
+        m_ticks.append(m_ticks.last() + m_doc->hold(i));
     const QVector<int> on = lines();
     const int count = on.isEmpty() ? 0 : *std::max_element(on.begin(), on.end()) + 1;
     setFixedHeight(count * LineHeight + 2);
@@ -76,15 +79,12 @@ double SoundLane::xAt(qint64 ms) const
     const double first = m_row->frameWidth() + m_row->cellRect(0).left();
     const double cell = m_row->cellRect(1).left() - m_row->cellRect(0).left();
     const double tick = sound::msPerTick(m_doc->fps());
-    double left = double(ms);
-    int frame = 0;
-    for (; frame < m_doc->frameCount(); ++frame) {
-        const double length = m_doc->hold(frame) * tick;
-        if (left < length)
-            return first + (frame + left / length) * cell;
-        left -= length;
-    }
-    return first + (frame + left / tick) * cell;    // past the end, at one frame for every tick
+    const double ticks = ms / tick;
+    // The first frame that is not over by then.
+    const int frame = int(std::upper_bound(m_ticks.begin() + 1, m_ticks.end(), ticks) - m_ticks.begin()) - 1;
+    if (frame + 1 < m_ticks.size())
+        return first + (frame + (ticks - m_ticks[frame]) / (m_ticks[frame + 1] - m_ticks[frame])) * cell;
+    return first + (frame + ticks - m_ticks.last()) * cell;    // past the end, at one frame for every tick
 }
 
 int SoundLane::frameAt(int x) const
@@ -258,18 +258,22 @@ void SoundLane::showMenu(int index, const QPoint &at)
     volume->setDefaultWidget(box);
     menu->addAction(volume);
 
-    menu->addAction("Listen", this, [this, current] {
+    menu->addAction("Listen", this, [this, current, slider] {
         const int i = current();
-        if (i >= 0)
-            m_player->listen(m_doc->sounds()[i]);
+        if (i < 0)
+            return;
+        SoundClip heard = m_doc->sounds()[i];
+        heard.volume = slider->value() / 100.0;     // as just set, before the drawing has it
+        m_player->listen(heard);
     });
-    menu->addAction("Stop listening", this, [this] { m_player->stop(); });
-    menu->addAction("Start at this frame", this, [this, current] {
+    menu->addAction("Stop listening", this, [this] { m_player->stopListening(); });
+    menu->addAction("Start at this frame", this, [this, current, slider] {
         const int i = current();
         if (i < 0)
             return;
         SoundClip moved = m_doc->sounds()[i];
         moved.start = m_canvas->shownFrame();
+        moved.volume = slider->value() / 100.0;
         m_canvas->stopPlayback();
         m_doc->setSound(i, moved);
     });
@@ -278,8 +282,7 @@ void SoundLane::showMenu(int index, const QPoint &at)
         const int i = current();
         if (i < 0)
             return;
-        m_player->stop();
-        m_doc->removeSound(i);
+        m_doc->removeSound(i);       // the player hears of it and remixes what is left
         emit m_canvas->notice("Sound removed. Undo brings it back.");
     });
     // The volume is applied once, when the menu closes, so that it is a single step to undo.

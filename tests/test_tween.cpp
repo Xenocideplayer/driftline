@@ -25,6 +25,28 @@ class TweenTests : public GuiTest {
         return s;
     }
 
+    // A line through these points, cut into `pieces` straight bits.
+    static Stroke drawn(const QPolygonF &corners, int pieces)
+    {
+        QPainterPath whole;
+        whole.addPolygon(corners);
+        Stroke s;
+        s.path.moveTo(corners.first());
+        for (int i = 1; i <= pieces; ++i)
+            s.path.lineTo(whole.pointAtPercent(double(i) / pieces));
+        return s;
+    }
+
+    static QPolygonF loop(double from, double sweep)
+    {
+        QPolygonF p;
+        for (int i = 0; i <= 90; ++i) {
+            const double a = from + sweep * i / 90;
+            p << QPointF(200 + 100 * std::cos(a), 200 + 100 * std::sin(a));
+        }
+        return p;
+    }
+
     void put(const Stroke &s)
     {
         doc->checkpoint();
@@ -77,6 +99,27 @@ private slots:
         const Frame mid = between(from, to, 0.5);
         // Half way through a quarter turn the square stands on its corner, no smaller than before.
         QVERIFY(std::abs(mid[0].path.boundingRect().width() - 100 * std::sqrt(2.0)) < 0.01);
+    }
+
+    void aShapeDrawnAgainAtASlantTurns()
+    {
+        const QPolygonF arrow{{-100, 0}, {100, 0}, {50, -50}, {100, 0}, {50, 50}};
+        const Frame mid = between({drawn(arrow, 40)}, {drawn(QTransform().rotate(120).map(arrow), 47)}, 0.5);
+        // Half way round it is the same arrow at 60 degrees, not a crumpled one.
+        const QPolygonF back = QTransform().rotate(-60).map(mid[0].path.toSubpathPolygons().value(0));
+        QVERIFY(std::abs(back.boundingRect().width() - 200) < 8);
+        QVERIFY(std::abs(back.boundingRect().height() - 100) < 8);
+    }
+
+    void aLoopDrawnAgainFromElsewhereStaysRound()
+    {
+        // Hand-drawn loops never quite close, and can start anywhere and go either way round.
+        for (int pieces : {60, 67}) {
+            const Frame mid = between({drawn(loop(0, 6.2), 60)}, {drawn(loop(2.5, -6.22), pieces)}, 0.5);
+            const QRectF r = mid[0].path.boundingRect();
+            QVERIFY(r.width() > 185);
+            QVERIFY(r.height() > 185);
+        }
     }
 
     void differentShapesMorphAndNewOnesFade()

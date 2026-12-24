@@ -80,6 +80,7 @@ public:
 
     const QVector<int> &selected() const { return m_selected; }
     void applyFill(bool join);
+    void endSlide() { m_sliding = false; }
     void pick(const QVector<int> &shapes) { select(shapes); }
 
     QVector<ToolOption> options() override { return {thicknessOption(canvas)}; }
@@ -133,12 +134,13 @@ private:
     void commitOwn();
     void add(const Frame &shapes);
     void removePicked();
-    bool nudge(QPointF by);
+    bool nudge(QPointF by, bool join);
 
     QVector<int> m_selected;     // places in the current drawing, lowest first
     bool m_own = false;          // the drawing is changing because of this tool, so the selection stays
     ToolSettings m_seen;         // the colours and thickness as last seen, to tell which one was just changed
     bool m_sliding = false;      // the last change was to the thickness; the slider's next step joins it
+    bool m_nudging = false;      // the last change was a nudge; a held arrow key's repeats join it
     bool m_filling = false;      // the last change was to a fill; a drag in the fill panel joins it
 
     Gesture m_gesture = Gesture::None;
@@ -180,6 +182,7 @@ void SelectTool::select(QVector<int> shapes)
     m_selected = shapes;
     m_sliding = false;
     m_filling = false;
+    m_nudging = false;
     m_handle = NoHandle;
     m_knob = Knob::None;
     if (fresh)
@@ -531,13 +534,13 @@ bool SelectTool::key(QKeyEvent *e)
         select({});
         return true;
     case Qt::Key_Left:
-        return nudge({-step, 0});
+        return nudge({-step, 0}, e->isAutoRepeat());
     case Qt::Key_Right:
-        return nudge({step, 0});
+        return nudge({step, 0}, e->isAutoRepeat());
     case Qt::Key_Up:
-        return nudge({0, -step});
+        return nudge({0, -step}, e->isAutoRepeat());
     case Qt::Key_Down:
-        return nudge({0, step});
+        return nudge({0, step}, e->isAutoRepeat());
     default:
         return command("delete");
     }
@@ -629,6 +632,7 @@ bool SelectTool::addPictures(const QMimeData *data, QPointF centre)
         shapes.append(clip::pictureShape(images[i], centre + QPointF(step, step), doc->page));
     }
     if (!shapes.isEmpty()) {
+        doc->sharePictures(&shapes);
         add(shapes);
         emit canvas->acted("picture");
     }
@@ -662,6 +666,7 @@ void SelectTool::commitOwn()
 {
     m_sliding = false;
     m_filling = false;
+    m_nudging = false;
     m_own = true;
     doc->commit();
     m_own = false;
@@ -687,11 +692,13 @@ void SelectTool::removePicked()
     doc->commit();
 }
 
-bool SelectTool::nudge(QPointF by)
+bool SelectTool::nudge(QPointF by, bool join)
 {
-    doc->checkpoint();
+    if (!(join && m_nudging))
+        doc->checkpoint();
     doc->strokes() = sel::moved(drawing(), m_selected, by);
     commitOwn();
+    m_nudging = true;
     emit canvas->acted("move");
     return true;
 }
@@ -709,7 +716,9 @@ void SelectTool::documentChanged()
 void SelectTool::settingsChanged()
 {
     const ToolSettings was = std::exchange(m_seen, canvas->settings);
-    const bool line = was.color != m_seen.color, fill = was.fillColor != m_seen.fillColor;
+    // Choosing the colour a button already shows counts too: what is picked may be another colour.
+    const bool line = was.color != m_seen.color || canvas->colorChosen == 'L';
+    const bool fill = was.fillColor != m_seen.fillColor || canvas->colorChosen == 'F';
     const bool width = was.width != m_seen.width;
     if (m_selected.isEmpty() || !doc->canDraw())
         return;
@@ -851,6 +860,11 @@ void SelectTool::paintScreen(QPainter &p)
 } // namespace
 
 CanvasTool *makeSelectTool(Canvas *canvas) { return new SelectTool(canvas); }
+
+void sel::endSlide(Canvas *canvas)
+{
+    static_cast<SelectTool *>(canvas->toolObject(Tool::Select))->endSlide();
+}
 
 void sel::setFill(Canvas *canvas, bool join)
 {

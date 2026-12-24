@@ -4,6 +4,7 @@
 #include <QBuffer>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -1188,6 +1189,55 @@ private slots:
         QVERIFY(loadProblem(d, file, good + good, true).isEmpty());
     }
 
+    void aCutShortDrawingIsCalledDamaged()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("cut.drift");
+        Document d;
+        makeSample(d);
+        QString error;
+        QVERIFY2(d.save(file, &error), qPrintable(error));
+        const QByteArray good = readFile(file);
+        auto problem = [&](const QByteArray &bytes) {
+            QFile f(file);
+            if (!f.open(QIODevice::WriteOnly) || f.write(bytes) != bytes.size())
+                return QString("not written");
+            f.close();
+            QString said;
+            return d.load(file, &said) ? QString("opened") : said;
+        };
+        QCOMPARE(problem(good.left(good.size() / 2)), QString("The drawing is damaged."));
+        QCOMPARE(problem(good.left(good.size() - 1)), QString("The drawing is damaged."));
+        QCOMPARE(problem("just some words"), QString("This is not a Driftline drawing."));
+        QCOMPARE(problem(""), QString("This is not a Driftline drawing."));
+    }
+
+    void aReadOnlyDrawingOpensAndIsNeverWrittenOver()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("kept.drift");
+        Document d;
+        makeSample(d);
+        QString error;
+        QVERIFY2(d.save(file, &error), qPrintable(error));
+        const QByteArray good = readFile(file);
+        const QFile::Permissions before = QFile::permissions(file);
+        QVERIFY(QFile::setPermissions(file, QFile::ReadOwner | QFile::ReadUser));
+        if (QFileInfo(file).isWritable()) {
+            QFile::setPermissions(file, before);
+            QSKIP("this account can write to anything");
+        }
+        const bool opened = d.load(file, &error);
+        d.addFrame(false);
+        const bool saved = d.save(file, &error);
+        const QByteArray after = readFile(file);
+        QFile::setPermissions(file, before);      // or the folder cannot be cleared away
+        QVERIFY(opened);
+        QVERIFY(!saved && !error.isEmpty());
+        QVERIFY(d.isModified());
+        QCOMPARE(after, good);
+    }
+
     void limitsHold()
     {
         Document d;
@@ -1266,6 +1316,43 @@ private slots:
         while (d.undo())
             ++undone;
         QVERIFY2(undone <= HistoryKept, qPrintable(QString::number(undone)));
+    }
+
+    void aClickThatChangesNothingForgetsNothing()
+    {
+        Document d;
+        for (int i = 0; i < HistoryKept; ++i) {
+            d.checkpoint();
+            d.strokes().append(Stroke{QPainterPath(QPointF(i, i)), Qt::black, 1});
+            d.commit();
+        }
+        for (int i = 0; i < 5; ++i) {             // the eraser clicked on empty page
+            d.checkpoint();
+            d.dropCheckpoint();
+        }
+        int undone = 0;
+        while (d.undo())
+            ++undone;
+        QCOMPARE(undone, HistoryKept);
+    }
+
+    // The symbol editor can paste a copy of a symbol that only it knows; "Done" must keep what it shows.
+    void symbolsPastedWhileEditingComeAlong()
+    {
+        Document d;
+        const Stroke dot{QPainterPath(QPointF(1, 2)), Qt::red, 2};
+        const int id = d.addSymbol("host", {dot});
+        Document other;
+        const int inner = other.addSymbol("inner", {dot});
+        const int outer = other.addSymbol("outer", {other.instance(inner)});
+        other.addSymbol("unused", {dot});
+        QVERIFY(d.setSymbolShapes(id, {dot, other.instance(outer)}, other.symbols()));
+        QCOMPARE(d.symbols().size(), 3);          // outer and inner, not the unused one
+        QVERIFY(d.symbol(outer) && d.symbol(inner));
+        QCOMPARE(d.expanded({d.instance(id)}).size(), 2);
+        QVERIFY(d.undo());                        // one step
+        QCOMPARE(d.symbols().size(), 1);
+        QCOMPARE(d.symbol(id)->shapes.size(), 1);
     }
 
     // Thousands of frames of 2000 shapes: a change and its undo must cost what changed, not the whole drawing.

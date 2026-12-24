@@ -68,6 +68,10 @@ const QVector<TutorialStep> &Tutorial::steps()
              "and click inside it.<br><br>If the colour spills out, the outline has a gap: press "
              "<b>Ctrl+Z</b>, then set <b>Close gaps</b> at the top to Medium or Large, or finish the outline.",
              {"fill"}, int(Tool::Bucket)},
+            {g, "Blends and pictures",
+             "Pick <b>Rectangle</b>, press <b>Fill style</b> at the top and choose <b>Straight blend</b>. "
+             "Now draw a box: one colour fades into another.<br><br><b>Picture</b> fills a shape with a photo. "
+             "Choose <b>One colour</b> to go back.", {"fillstyle"}, int(Tool::Rect)},
             {g, "Borrow a colour",
              "Pick the <b>Picker</b> and click anything on the page. Its colour becomes your Line or "
              "Fill colour, ready to use again.", {"pick"}, int(Tool::Eyedropper)},
@@ -84,9 +88,18 @@ const QVector<TutorialStep> &Tutorial::steps()
              "Click an empty part of the page so nothing is picked. Now put the pointer on the "
              "<b>middle of a line</b> and drag: the line bends like a wire.<br><br>Drag the <b>end</b> "
              "of a line, or a corner, to move just that point.", {"bend"}, int(Tool::Select)},
+            {h, "Stretch and turn",
+             "Click inside a box or oval to pick it. Drag a small <b>square</b> to stretch it, the <b>round knob</b> "
+             "above to turn it, or a <b>slanted knob</b> to lean it over.",
+             {"scale", "turn", "slant"}, int(Tool::Select)},
             {h, "Copy and paste",
              "With a shape picked, <b>Ctrl+C</b> copies it and <b>Ctrl+V</b> pastes it, even onto "
-             "another frame. <b>Ctrl+D</b> makes a second one straight away.", {}, int(Tool::Select)},
+             "another frame. <b>Ctrl+D</b> makes a second one straight away.<br><br>A picture copied from another "
+             "program pastes in too.", {}, int(Tool::Select)},
+            {h, "Draw once, use often",
+             "With <b>Select</b>, pick a shape and press <b>F8</b> to make it a <b>symbol</b>. Type a name and press "
+             "<b>Enter</b>.<br><br>Drag it from the list onto the page as often as you like. Double-click one "
+             "there to change them all.", {"symbol"}, int(Tool::Select)},
             {e, "What's a frame?",
              "A frame is one picture. Draw a slightly different picture on each frame and flipping "
              "through them looks like movement.<br><br>For a clean start, press <b>New frame</b> "
@@ -112,6 +125,13 @@ const QVector<TutorialStep> &Tutorial::steps()
              "A frame can stay up for longer than one beat. Pick a frame and raise <b>Show for</b>: "
              "2 keeps it up twice as long.<br><br>That saves drawing the same picture again when "
              "something should pause.", {"hold"}, strip},
+            {e, "Glide",
+             "Driftline can draw the in-between pictures for you. Press <b>N</b>, draw a shape, press <b>D</b> "
+             "to copy the frame and move the shape with <b>Select</b>.<br><br>Press the <b>left arrow</b>, tick "
+             "<b>Glide</b> under the frame buttons, then <b>Play</b>.", {"glide"}, strip},
+            {e, "Add a sound",
+             "<b>Add sound</b> puts a WAV file (on Windows, MP3 too) under the frames, starting at this one. "
+             "Drag its bar to move it, or click the bar to set the volume.", {}, strip},
             {l, "What's a layer?",
              "Layers are clear sheets stacked on your page. What you draw on one never disturbs the "
              "others.<br><br>Press the <b>+</b> button above the <b>Layers</b> list at the bottom left, "
@@ -128,7 +148,8 @@ const QVector<TutorialStep> &Tutorial::steps()
              "Press <b>Ctrl+S</b> (or Save at the top) and give your drawing a name.", {"save"}, -1},
             {f, "Show it to someone",
              "<b>File \u2192 Export</b> turns your animation into a GIF or a video that anyone can "
-             "watch, or one frame into a picture.", {"export"}, -1},
+             "watch, or one frame into a picture.<br><br>Have an old Flash movie? <b>File \u2192 Import Flash "
+             "movie</b> opens a .swf as a drawing.", {"export"}, -1},
             {f, "You're ready",
              "That's everything. Reopen this any time from <b>Help \u2192 Tutorial</b>, and jump to "
              "any lesson with the list at the top.<br><br>Have fun.", {}, -1},
@@ -141,7 +162,7 @@ Tutorial::Tutorial(QWidget *parent) : QWidget(parent)
 {
     setMinimumWidth(270);
     auto *layout = new QVBoxLayout(this);
-    layout->setSpacing(10);
+    layout->setSpacing(8);
 
     m_lessons = new QComboBox;
     m_lessons->setAccessibleName("Jump to lesson");

@@ -209,6 +209,8 @@ void bend(geo::Chain &chain, int index, double t, QPointF target)
     // Close to an end one handle would have to fly far away to reach the pointer, so the curve is
     // held a little further in instead.
     const double peak = qBound(0.2 * total, grabbed, 0.8 * total);
+    const int grabHeld = held;
+    const double grabT = t;
     if (peak != grabbed) {
         held = 0;
         while (starts[held + 1] < peak)
@@ -237,12 +239,13 @@ void bend(geo::Chain &chain, int index, double t, QPointF target)
         weights.append(std::array<double, 4>{a.weight, a.weight + a.slope * len(c.p1 - c.p0),
                                              b.weight - b.slope * len(c.p3 - c.p2), b.weight});
     }
-    const std::array<double, 4> &w = weights[held];
-    const double s = 1 - t;
-    const double reached = w[0] * s * s * s + 3 * w[1] * s * s * t + 3 * w[2] * s * t * t + w[3] * t * t * t;
+    const std::array<double, 4> &w = weights[grabHeld];
+    const double s = 1 - grabT, u = grabT;
+    const double reached = w[0] * s * s * s + 3 * w[1] * s * s * u + 3 * w[2] * s * u * u + w[3] * u * u * u;
     if (total <= 0 || reached < 1e-9)
         return;
-    const QPointF pull = (target - chain[run[held]].at(t)) / reached;
+    // The point grabbed is what follows the pointer. Right at an end it barely moves, so the pull is limited.
+    const QPointF pull = (target - chain[run[grabHeld]].at(grabT)) / std::max(reached, 0.25);
     for (int k = 0; k < run.size(); ++k) {
         geo::Cubic &c = chain[run[k]];
         c.p0 += pull * weights[k][0];

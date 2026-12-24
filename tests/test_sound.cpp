@@ -197,6 +197,19 @@ private slots:
         QVERIFY(!lane()->isVisible());
     }
 
+    void aBarCoversTheFramesItPlaysOverHoweverLongEachIsHeld()
+    {
+        frames(6);
+        doc->setHold(1, 3);
+        QVERIFY(add(4 * 0.083, 1));             // the held frame and the one after it
+        QApplication::processEvents();
+        const FrameRow *row = window->findChild<FrameRow *>();
+        const int cell = row->cellRect(1).left() - row->cellRect(0).left();
+        QVERIFY(qAbs(lane()->barRect(0).width() - 2 * cell) <= 3);
+        doc->setHold(1, 1);                     // now it runs over four frames
+        QVERIFY(qAbs(lane()->barRect(0).width() - 4 * cell) <= 3);
+    }
+
     void theMixPutsEachSoundAtItsFrameAndVolume()
     {
         frames(12);                             // 12 frames at 12 a second, 83 ms each
@@ -317,6 +330,32 @@ private slots:
         QCOMPARE(doc->sounds()[0].volume, 1.0);
     }
 
+    // The slider is applied after the menu has closed, by which time the item picked has done its work.
+    void volumeChangedInTheMenuDoesNotUndoTheItemPickedWithIt()
+    {
+        frames(5);
+        QVERIFY(add(0.3, 0));
+        QVERIFY(add(0.3, 1, 4000));
+        QApplication::processEvents();
+
+        canvas->goToFrame(3);
+        QMenu *menu = clickBar(0);
+        menu->findChild<QSlider *>("volume")->setValue(40);
+        menu->close();                                       // as picking an item does: close, then act
+        item(menu, "Start at this frame")->trigger();
+        QTRY_COMPARE(doc->sounds()[0].volume, 0.4);
+        QCOMPARE(doc->sounds()[0].start, 3);                 // still moved
+        QTRY_VERIFY(!lane()->findChild<QMenu *>("soundMenu"));
+
+        menu = clickBar(0);
+        menu->findChild<QSlider *>("volume")->setValue(70);
+        menu->close();
+        item(menu, "Remove sound")->trigger();
+        QTest::qWait(50);
+        QCOMPARE(doc->sounds().size(), 1);
+        QCOMPARE(doc->sounds()[0].start, 1);                 // the other sound is left as it was
+    }
+
     void draggingABarMovesTheSoundInOneStep()
     {
         frames(6);
@@ -333,6 +372,47 @@ private slots:
         QVERIFY(!lane()->findChild<QMenu *>("soundMenu"));
         canvas->undo();
         QCOMPARE(doc->sounds()[0].start, 1);
+    }
+
+    // Picking something else after moving the volume must not undo it, or land on another sound.
+    void theVolumeGoesToTheRightSound()
+    {
+        listenWith();
+        frames(6);
+        QVERIFY(add(0.3, 1));
+        QVERIFY(doc->addSound({"other", sound::writeWav(level(22050, 1, 0.2, 100)), 4, 1.0}));
+        QApplication::processEvents();
+        const auto pick = [&](const QString &text) {
+            QMenu *menu = clickBar(0);
+            QVERIFY(menu);
+            menu->findChild<QSlider *>("volume")->setValue(50);
+            QAction *action = item(menu, text);
+            menu->setActiveAction(action);
+            QTest::keyClick(menu, Qt::Key_Return);      // closes the menu, then does it, as a click does
+            QTRY_VERIFY(!lane()->findChild<QMenu *>("soundMenu"));
+        };
+        pick("Listen");
+        QCOMPARE(sampleAt(heard.track, 0.1), qint16(4000));
+        QCOMPARE(doc->sounds()[0].volume, 0.5);
+        canvas->undo();
+
+        canvas->goToFrame(3);
+        pick("Start at this frame");
+        QCOMPARE(doc->sounds()[0].start, 3);
+        QCOMPARE(doc->sounds()[0].volume, 0.5);
+        canvas->undo();
+
+        pick("Remove sound");
+        QCOMPARE(doc->sounds().size(), 1);
+        QCOMPARE(doc->sounds()[0].name, QString("other"));
+        QCOMPARE(doc->sounds()[0].volume, 1.0);
+    }
+
+    void aSongLongerThanFourMinutesCanBeListenedTo()
+    {
+        listenWith();
+        lane()->player()->listen({"song", sound::writeWav(level(8000, 1, 300, 1000)), 0, 1.0});
+        QCOMPARE(sampleAt(heard.track, 299), qint16(1000));
     }
 
     // The real device, given silence: it must take it and let go again, or say why not.
@@ -416,6 +496,9 @@ private slots:
         QVERIFY(file.open(QIODevice::ReadOnly));
         const QByteArray mp3 = file.readAll();
         QVERIFY(sound::decode(mp3, &pcm));
+        // A long one is small as MP3 and past 64 MB unpacked: it still plays.
+        QVERIFY(sound::decode(mp3.repeated(900), &pcm));
+        QVERIFY(pcm.seconds() > 400);
         Document movie;
         movie.setHold(0, 24);
         QVERIFY(movie.addSound({"from a movie", mp3, 0, 1.0}));

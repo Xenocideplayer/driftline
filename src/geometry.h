@@ -36,4 +36,9 @@ QPainterPath tidyStroke(const Poly &raw, double pixel);               // recogni
 // What is left of a path after removing everything within radius of the eraser trail.
 QPainterPath cutPath(const QPainterPath &path, const Poly &trail, double radius, bool *removed);
 
+// What is left of a filled outline after taking the area of `hole` out of it; `removed` says whether the two
+// met at all. Curves stay curves: the parts the hole did not reach are exactly as they were. pixel is the
+// size of one screen pixel in drawing units, and sets how finely the cut itself is made.
+QPainterPath cutArea(const QPainterPath &shape, const QPainterPath &hole, double pixel, bool *removed);
+
 } // namespace geo

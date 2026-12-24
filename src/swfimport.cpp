@@ -10,7 +10,6 @@
 #include <QImage>
 #include <QImageReader>
 #include <QMap>
-#include <QMultiHash>
 #include <QPoint>
 #include <QRegularExpression>
 #include <QSet>
@@ -23,6 +22,7 @@
 namespace {
 
 constexpr int MaxBytes = 64 * 1024 * 1024;
+constexpr int SoundRates[] = {5512, 11025, 22050, 44100};
 // Limits that keep a damaged or hostile file from taking all the memory or all day.
 constexpr int MaxShapesInMovie = 400000;        // kept, across all frames
 constexpr int MaxShapesDrawn = 4000000;         // drawn while looking for pauses, kept or not
@@ -38,6 +38,8 @@ constexpr int MaxTextElements = 3 * 1000 * 1000;
 constexpr qint64 MaxPixels = 32 * 1024 * 1024;  // across all pictures
 constexpr qint64 MaxMaskStep = 1000 * 1000;     // one shape against one mask
 constexpr qint64 MaxMaskWork = 30 * 1000 * 1000;
+constexpr int MaxMasks = 256;                    // at work at once
+constexpr qint64 MaxJpegBytes = 256 * 1024 * 1024;   // shared tables are read again for every picture
 constexpr double GradientHalf = 16384 / 20.0;   // gradients are described on a square this far each way
 const char Damaged[] = "This Flash movie is damaged or uses something Driftline can't read.";
 
@@ -531,8 +533,8 @@ QVector<Paragraph> readHtml(const QString &html, const TextStyle &base, int alig
                     const QColor colour(attribute(tag, "color"));
                     if (!face.isEmpty())
                         s.face = face;
-                    if (size.toDouble() > 0) {      // "+2" and "-2" change the size around them
-                        const bool relative = size.startsWith('+') || size.startsWith('-');
+                    const bool relative = size.startsWith('+') || size.startsWith('-');
+                    if (relative || size.toDouble() > 0) {      // "+2" and "-2" change the size around them
                         s.height = qBound(20.0, (relative ? s.height / 20 + size.toDouble() : size.toDouble()) * 20,
                                           20000.0);
                     }
@@ -658,14 +660,16 @@ struct Parser {
     QByteArray jpegTables;
     QSet<QString> notes;
     QColor background = Qt::white;
-    int kept = MaxShapesInMovie;
-    int drawn = MaxShapesDrawn;
+    qint64 kept = MaxShapesInMovie;     // all wide: they go on counting down after running out
+    qint64 drawn = MaxShapesDrawn;
     qint64 pointsKept = MaxPointsInMovie;
     qint64 pointsDrawn = MaxPointsDrawn;
-    int placingsLeft = MaxPlacings;
+    qint64 placingsLeft = MaxPlacings;
     int recordsLeft = MaxRecordsRead;
-    int tweenLeft = MaxTweenSteps;
-    int textLeft = MaxTextElements;
+    qint64 tweenLeft = MaxTweenSteps;
+    qint64 textLeft = MaxTextElements;
+    qint64 jpegLeft = MaxJpegBytes;
+    QHash<int, bool> still;         // which clips stand still, once worked out
     qint64 pixelsLeft = MaxPixels;
     qint64 maskWork = MaxMaskWork;
     int masking = 0;                // inside a mask, where see-through shapes still count
@@ -777,7 +781,9 @@ struct Parser {
         int sum[4] = {0, 0, 0, 0};
         double last = 0;
         for (const auto &stop : p.stops) {
-            last = std::max(last, stop.first / 255.0);     // Qt wants them in order
+            // In order, and never twice in one spot: Qt would drop the first of a hard edge's two colours.
+            const double at = stop.first / 255.0;
+            last = stops.isEmpty() || at > last ? std::max(last, at) : std::min(1.0, last + 1e-6);
             stops.append({last, stop.second});
             sum[0] += stop.second.red(), sum[1] += stop.second.green();
             sum[2] += stop.second.blue(), sum[3] += stop.second.alpha();
@@ -949,9 +955,9 @@ struct Parser {
     // A fill's outline arrives as loose edges in any order; join them end to end into loops.
     static QPainterPath loops(const QVector<Edge> &edges)
     {
-        QMultiHash<quint64, int> startingAt;
+        QHash<quint64, QVector<int>> startingAt;    // the lowest number last, so it is taken first
         for (int i = int(edges.size()) - 1; i >= 0; --i)
-            startingAt.insert(key(edges[i].from), i);
+            startingAt[key(edges[i].from)].append(i);
         QVector<bool> used(edges.size(), false);
         QPainterPath path;
         path.setFillRule(Qt::OddEvenFill);
@@ -961,10 +967,14 @@ struct Parser {
             path.moveTo(px(edges[first].from));
             for (int i = first; i >= 0;) {
                 used[i] = true;
-                startingAt.remove(key(edges[i].from), i);
                 addEdge(path, edges[i]);
-                const auto next = startingAt.constFind(key(edges[i].to));
-                i = next == startingAt.constEnd() ? -1 : next.value();
+                const auto next = startingAt.find(key(edges[i].to));
+                i = -1;
+                while (i < 0 && next != startingAt.end() && !next->isEmpty()) {
+                    const int candidate = next->takeLast();
+                    if (!used[candidate])
+                        i = candidate;
+                }
             }
             path.closeSubpath();
         }
@@ -1133,7 +1143,7 @@ struct Parser {
         if (cached != morphed.constEnd())
             return *cached;
         const Morph &m = morphs[id];
-        if ((tweenLeft -= int(m.from.size()) + 1) < 0) {
+        if ((tweenLeft -= m.from.size() + m.to.size() + m.fills.size() + m.lines.size() + 1) < 0) {
             note("Some shape tweens were too detailed and were left out.");
             return {};
         }
@@ -1273,6 +1283,10 @@ struct Parser {
             r.u16();
         const qsizetype length = hasAlpha ? std::min<qsizetype>(alphaAt, r.left()) : r.left();
         if (r.bad || length <= 0) {
+            keepPicture(id, QImage());
+            return;
+        }
+        if ((jpegLeft -= length + (code == 6 ? jpegTables.size() : 0)) < 0) {
             keepPicture(id, QImage());
             return;
         }
@@ -1591,6 +1605,10 @@ struct Parser {
         if (r.bad)
             return;
         const QString words = (version >= 6 ? QString::fromUtf8(bytes) : QString::fromLatin1(bytes)).left(8000);
+        if ((textLeft -= words.size()) < 0) {
+            r.bad = true;
+            return;
+        }
         QVector<Paragraph> paragraphs;
         if (b & 0x02) {
             paragraphs = readHtml(words, base, align);
@@ -1609,11 +1627,14 @@ struct Parser {
 
         const double room = box.width() - 4 - left - right;     // Flash keeps a two-pixel gutter inside the box
         QVector<QPair<QColor, QPainterPath>> byColour;
-        auto ink = [&byColour](const QColor &c) -> QPainterPath & {
+        // (Fonts from this computer and underlines cross over themselves, so they are filled "winding".)
+        auto ink = [&byColour](const QColor &c, Qt::FillRule rule) -> QPainterPath & {
             for (auto &entry : byColour)
-                if (entry.first == c)
+                if (entry.first == c && entry.second.fillRule() == rule)
                     return entry.second;
-            byColour.append({c, QPainterPath()});
+            QPainterPath path;
+            path.setFillRule(rule);
+            byColour.append({c, path});
             return byColour.last().second;
         };
         double top = box.top() + 2;
@@ -1651,9 +1672,9 @@ struct Parser {
                     x += (room - width) / 2;
                 for (int i = 0; i < pieces.size(); ++i) {
                     const TextStyle &style = line[i].style;
-                    ink(style.color).addPath(pieces[i].first.translated(x, top + ascent));
+                    ink(style.color, typesetter(f, style).own ? Qt::OddEvenFill : Qt::WindingFill).addPath(pieces[i].first.translated(x, top + ascent));
                     if (style.underline)
-                        ink(style.color).addRect(x, top + ascent + style.height / 200, pieces[i].second,
+                        ink(style.color, Qt::WindingFill).addRect(x, top + ascent + style.height / 200, pieces[i].second,
                                                  style.height / 300);
                     x += pieces[i].second;
                 }
@@ -1709,7 +1730,7 @@ struct Parser {
     {
         const int id = r.u16(), flags = r.u8();
         const int format = flags >> 4;
-        const int rate = 5512 << ((flags >> 2) & 3), bits = (flags & 2) ? 16 : 8, channels = (flags & 1) + 1;
+        const int rate = SoundRates[(flags >> 2) & 3], bits = (flags & 2) ? 16 : 8, channels = (flags & 1) + 1;
         const quint32 count = r.u32();
         if (r.bad || (soundLeft -= r.left()) < 0)
             return;
@@ -1718,10 +1739,11 @@ struct Parser {
             samples.insert(id, {".mp3", QByteArray(at + 2, r.left() - 2)});    // after the count of samples to skip
         else if (format == 0 || format == 3)
             samples.insert(id, {".wav", wavFile(QByteArray(at, r.left()), rate, channels, bits)});
-        else if (format == 1)
-            samples.insert(id, {".wav", wavFile(decodeAdpcm(r.data + r.pos, r.left(), channels, count), rate,
-                                                channels, 16)});
-        else
+        else if (format == 1) {
+            const QByteArray unpacked = decodeAdpcm(r.data + r.pos, r.left(), channels, count);
+            soundLeft -= unpacked.size();
+            samples.insert(id, {".wav", wavFile(unpacked, rate, channels, 16)});
+        } else
             note("Some sounds are in a format Driftline can't read, and were left out.");
     }
 
@@ -1755,7 +1777,7 @@ struct Parser {
         r.u8();                 // how the player should mix it
         const int flags = r.u8();
         track->format = flags >> 4;
-        track->rate = 5512 << ((flags >> 2) & 3);
+        track->rate = SoundRates[(flags >> 2) & 3];
         track->channels = (flags & 1) + 1;
         track->bits = (flags & 2) ? 16 : 8;
     }
@@ -1772,9 +1794,10 @@ struct Parser {
         if (r.bad || r.left() <= 0 || (soundLeft -= r.left()) < 0)
             return;
         QByteArray piece;
-        if (format == 1)
+        if (format == 1) {
             piece = decodeAdpcm(r.data + r.pos, r.left(), track->channels, 1 << 20);
-        else
+            soundLeft -= piece.size();
+        } else
             piece = QByteArray(reinterpret_cast<const char *>(r.data + r.pos), r.left());
         // A few frames without any sound means a new sound begins.
         if (track->streams.isEmpty() || frame > track->streams.last().last + 3) {
@@ -2096,16 +2119,21 @@ struct Parser {
     }
 
     // Whether a sprite looks the same on every frame.
-    bool standsStill(int id, int level = 0) const
+    bool standsStill(int id, int level = 0)
     {
         const auto it = sprites.constFind(id);
         if (it == sprites.constEnd())
             return !morphs.contains(id);
         if (it->size() != 1 || level >= MaxNesting)
             return false;
+        const auto known = still.constFind(id);
+        if (known != still.constEnd())
+            return *known;
+        still.insert(id, false);        // one that holds itself does not
         for (const Placed &p : it->first())
             if (!standsStill(p.id, level + 1))
                 return false;
+        still.insert(id, true);
         return true;
     }
 
@@ -2190,6 +2218,8 @@ struct Parser {
     bool item(const Placed &p, int frame, const QTransform &outer, const ColorChange &outerColor, int nesting,
               Frame *out, bool asSymbol)
     {
+        if (--drawn < 0)
+            return false;
         if (p.hidden)
             return true;
         const QTransform m = p.matrix * outer;
@@ -2202,12 +2232,11 @@ struct Parser {
         if (sprite != sprites.constEnd()) {
             if (sprite->isEmpty() || nesting >= MaxNesting)
                 return true;
-            if (--drawn < 0)
-                return false;
             if (asSymbol && c.none() && !p.effects && instance(p, m, nesting, out))
                 return kept >= 0 && drawn >= 0;
             const int age = std::max(0, frame - p.born);
-            if (!render(sprite->at(age % int(sprite->size())), age, m, c, nesting + 1, &art, nullptr))
+            if (!render(sprite->at(age % int(sprite->size())), age, m, c, nesting + 1, &art, nullptr,
+                        age % int(sprite->size())))
                 return false;
         } else {
             const auto shapeIt = shapes.constFind(p.id);
@@ -2300,7 +2329,7 @@ struct Parser {
     // Draws a display list, bottom depth first. With byDepth, each depth's shapes are kept apart (the main
     // timeline, so depths can become layers); otherwise everything lands in out.
     bool render(const DisplayList &list, int frame, const QTransform &outer, const ColorChange &outerColor,
-                int nesting, Frame *out, Drawings *byDepth)
+                int nesting, Frame *out, Drawings *byDepth, int pass = -1)
     {
         struct Mask {
             int upTo;
@@ -2314,15 +2343,20 @@ struct Parser {
             Frame art;
             masking += it->clipDepth > 0;
             // Copies of symbols stay copies on the main timeline, unless a mask has to cut into them.
-            const bool ok = item(*it, frame, outer, outerColor, nesting, &art,
+            const bool ok = item(*it, pass >= 0 && it->born > 0 ? pass : frame, outer, outerColor, nesting, &art,
                                  byDepth && masks.isEmpty() && it->clipDepth == 0);
             masking -= it->clipDepth > 0;
             if (!ok)
                 return false;
             if (it->clipDepth > 0) {
-                masks.append({it->clipDepth, maskArea(art)});
+                if (masks.size() < MaxMasks)
+                    masks.append({it->clipDepth, maskArea(art)});
+                else
+                    note("Some masks were too detailed and were not applied.");
                 continue;
             }
+            if (art.isEmpty())
+                continue;
             for (const Mask &m : std::as_const(masks))
                 clip(&art, m.area);
             if (art.isEmpty())
@@ -2473,7 +2507,7 @@ bool readSwf(const QByteArray &file, SwfMovie *movie, QString *error)
     QVector<int> holds;
     for (int i = 0; i < count; ++i) {
         Drawings now;
-        const int keptBefore = parser.kept;
+        const qint64 keptBefore = parser.kept;
         const qint64 pointsBefore = parser.pointsKept;
         if (!parser.render(main[std::min(i, int(main.size()) - 1)], i, toPage, tint, 0, nullptr, &now)) {
             if (frames.isEmpty()) {

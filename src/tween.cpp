@@ -1,7 +1,10 @@
 #include "tween.h"
 
+#include <QPainter>
+
 #include "geometry.h"
 
+#include <QCoreApplication>
 #include <QtMath>
 #include <algorithm>
 #include <cmath>
@@ -175,24 +178,36 @@ QPointF centreOf(const QVector<QPointF> &p)
     return p.isEmpty() ? c : c / p.size();
 }
 
-// Puts b's points in the order that makes the shortest journeys from a's: the same way round and, for closed
-// outlines, starting at the nearest place.
+// Puts b's points in the order that suits a's: the same way round and, for closed outlines, starting at the
+// place that matches. Turning is allowed for, so a shape drawn again at a slant turns instead of folding up;
+// among orders that fit about as well, the one that turns least wins.
 QVector<QPointF> lineUp(const QVector<QPointF> &a, const QVector<QPointF> &b, bool closed)
 {
     const int n = a.size();
     const QPointF ca = centreOf(a), cb = centreOf(b);
-    double best = -1;
+    double size = 0;
+    for (int i = 0; i < n; ++i) {
+        const QPointF d = a[i] - ca, e = b[i] - cb;
+        size += QPointF::dotProduct(d, d) + QPointF::dotProduct(e, e);
+    }
+    double best = 0;
+    bool found = false;
     int bestShift = 0, bestWay = 1;
     for (int way : {1, -1}) {
         for (int shift = 0; shift < (closed ? n : 1); ++shift) {
-            double sum = 0;
+            double along = 0, across = 0;
             for (int i = 0; i < n; ++i) {
                 const int j = closed ? ((shift + way * i) % n + n) % n : (way > 0 ? i : n - 1 - i);
-                const QPointF d = (a[i] - ca) - (b[j] - cb);
-                sum += d.x() * d.x() + d.y() * d.y();
+                const QPointF d = a[i] - ca, e = b[j] - cb;
+                along += d.x() * e.x() + d.y() * e.y();
+                across += d.x() * e.y() - d.y() * e.x();
             }
-            if (best < 0 || sum < best) {
-                best = sum;
+            const double match = std::hypot(along, across);
+            const double turn = match > 0 ? 1 - along / match : 0;
+            const double cost = size - 2 * match + 0.15 * size * turn;
+            if (!found || cost < best - 1e-9 * size) {
+                found = true;
+                best = cost;
                 bestShift = shift;
                 bestWay = way;
             }
@@ -205,6 +220,20 @@ QVector<QPointF> lineUp(const QVector<QPointF> &a, const QVector<QPointF> &b, bo
     return out;
 }
 
+// Points part of the way to their partners: the whole turns, sizes and moves while it changes shape. When the
+// two are too unlike for a turn to mean anything, it only moves and reshapes.
+QVector<QPointF> travelled(const QVector<QPointF> &p, const QVector<QPointF> &q, Fit f, double t)
+{
+    if (f.error > 0.35 || !f.matrix.isInvertible())
+        f.matrix = QTransform::fromTranslate(centreOf(q).x() - f.middle.x(), centreOf(q).y() - f.middle.y());
+    const QTransform back = f.matrix.inverted(), m = blend(QTransform(), f.matrix, f.middle, t);
+    QVector<QPointF> now;
+    now.reserve(p.size());
+    for (int i = 0; i < p.size(); ++i)
+        now.append(m.map(mix(p[i], back.map(q[i]), t)));
+    return now;
+}
+
 // Outlines built differently (a square becoming a circle): both become the same number of points.
 QPainterPath morph(const QPainterPath &a, const QPainterPath &b, double t)
 {
@@ -213,31 +242,40 @@ QPainterPath morph(const QPainterPath &a, const QPainterPath &b, double t)
     out.setFillRule(a.fillRule());
     if (from.isEmpty() || to.isEmpty())
         return t < 0.5 ? a : b;
+    // A loop drawn by hand seldom meets its own start exactly: a small gap still counts as closed.
     const auto closed = [](const geo::Poly &p) {
-        return p.size() > 2 && QLineF(p.first(), p.last()).length() < 0.01;
+        return p.size() > 2 && QLineF(p.first(), p.last()).length() < qBound(0.01, 0.06 * geo::polyLength(p), 12.0);
     };
     const int count = std::max(from.size(), to.size());
     if (count > 2000)           // only a made-up file has this many parts; matching them would freeze the program
         return t < 0.5 ? a : b;
-    const int detail = count > 8 ? 48 : 96;
+    double longest = 0;
+    for (const geo::Poly &p : from + to)
+        longest = std::max(longest, geo::polyLength(p));
+    // Long scribbles need more points, or their bends turn into corners.
+    const int detail = count > 8 ? 48 : int(qBound(96.0, longest / 6, 320.0));
     for (int k = 0; k < count; ++k) {
         // A part with no partner shrinks to, or grows from, its own middle.
         const bool hasFrom = k < from.size(), hasTo = k < to.size();
         const bool round = (!hasFrom || closed(from[k])) && (!hasTo || closed(to[k]));
         QVector<QPointF> p, q;
+        const auto sampled = [&](geo::Poly poly) {
+            if (round)
+                poly.append(poly.first());      // the small gap is part of the way round
+            return spread(poly, detail, round);
+        };
         if (hasFrom)
-            p = spread(from[k], detail, round);
+            p = sampled(from[k]);
         if (hasTo)
-            q = spread(to[k], detail, round);
+            q = sampled(to[k]);
         if (!hasFrom)
             p = QVector<QPointF>(detail, centreOf(q));
         if (!hasTo)
             q = QVector<QPointF>(detail, centreOf(p));
         q = lineUp(p, q, round);
-        for (int i = 0; i < detail; ++i) {
-            const QPointF at = mix(p[i], q[i], t);
-            i ? out.lineTo(at) : out.moveTo(at);
-        }
+        const QVector<QPointF> now = travelled(p, q, fit(p, q, true), t);
+        for (int i = 0; i < detail; ++i)
+            i ? out.lineTo(now[i]) : out.moveTo(now[i]);
         if (round)
             out.closeSubpath();
     }
@@ -278,6 +316,54 @@ QBrush mixBrush(const QBrush &from, const QBrush &to, const QColor &a, const QCo
     QBrush out(made);
     out.setTransform(g ? from.transform() : to.transform());
     return out;
+}
+
+// The same gradient written as unit geometry (0,0 to 1,0, or a circle of radius 1) plus a transform.
+QBrush unitGradient(const QBrush &brush)
+{
+    const QGradient *g = brush.gradient();
+    if (g->type() == QGradient::LinearGradient) {
+        const auto *line = static_cast<const QLinearGradient *>(g);
+        const QPointF s = line->start(), d = line->finalStop() - s;
+        if (d.isNull())
+            return brush;
+        QLinearGradient made(0, 0, 1, 0);
+        made.setStops(g->stops());
+        made.setSpread(g->spread());
+        QBrush out(made);
+        out.setTransform(QTransform(d.x(), d.y(), -d.y(), d.x(), s.x(), s.y()) * brush.transform());
+        return out;
+    }
+    if (g->type() == QGradient::RadialGradient) {
+        const auto *round = static_cast<const QRadialGradient *>(g);
+        const double r = round->radius();
+        if (r <= 0)
+            return brush;
+        QRadialGradient made(QPointF(0, 0), 1, (round->focalPoint() - round->center()) / r);
+        made.setStops(g->stops());
+        made.setSpread(g->spread());
+        QBrush out(made);
+        out.setTransform(QTransform(r, 0, 0, r, round->center().x(), round->center().y()) * brush.transform());
+        return out;
+    }
+    return brush;
+}
+
+// Whether two gradients are of one kind but drawn from different places in their own coordinates.
+bool laidOutApart(const QBrush &from, const QBrush &to)
+{
+    const QGradient *g = from.gradient(), *h = to.gradient();
+    if (!g || !h || g->type() != h->type())
+        return false;
+    if (g->type() == QGradient::LinearGradient) {
+        const auto *a = static_cast<const QLinearGradient *>(g), *b = static_cast<const QLinearGradient *>(h);
+        return a->start() != b->start() || a->finalStop() != b->finalStop();
+    }
+    if (g->type() == QGradient::RadialGradient) {
+        const auto *a = static_cast<const QRadialGradient *>(g), *b = static_cast<const QRadialGradient *>(h);
+        return a->center() != b->center() || a->radius() != b->radius();
+    }
+    return false;
 }
 
 // Whether two placements put things in the same spot, near enough that nobody could see the difference.
@@ -321,35 +407,50 @@ Stroke inBetween(const Stroke &a, const Stroke &b, double t)
     Stroke out = a;
     out.words.reset();
     QTransform travel;
+    QTransform step;                // ...and how far along that the in-between is
     bool moved = false;             // the outline only moved, sized, turned or slanted: `travel` says how
-    if (sameBuild(a.path, b.path) && a.path.elementCount() > 0) {
+    bool matched = sameBuild(a.path, b.path) && a.path.elementCount() > 0;
+    if (matched) {
         const QVector<QPointF> p = pointsOf(a.path), q = pointsOf(b.path);
         Fit f = fit(p, q, false);
         if (f.error < 0.002) {      // simply moved, sized, turned or slanted
             const QTransform m = blend(QTransform(), f.matrix, f.middle, t);
             out = transformed(out, m);
+            step = m;
             travel = f.matrix;
             moved = true;
         } else {                    // reshaped, perhaps turned as well
             f = fit(p, q, true);
-            if (f.error > 0.35 || !f.matrix.isInvertible())
-                f.matrix = QTransform::fromTranslate(centreOf(q).x() - f.middle.x(), centreOf(q).y() - f.middle.y());
-            const QTransform back = f.matrix.inverted(), m = blend(QTransform(), f.matrix, f.middle, t);
-            QVector<QPointF> now;
-            now.reserve(p.size());
-            for (int i = 0; i < p.size(); ++i)
-                now.append(m.map(mix(p[i], back.map(q[i]), t)));
-            out.path = withPoints(a.path, now);
+            // Points nowhere near their partners: two hand-drawn lines that only happen to have as many pieces
+            // (the same loop begun somewhere else, say).
+            matched = f.error <= 0.7;
+            if (matched)
+                out.path = withPoints(a.path, travelled(p, q, f, t));
         }
-    } else {
-        out.path = morph(a.path, b.path, t);
     }
+    if (!matched)
+        out.path = morph(a.path, b.path, t);
     out.width = mix(a.width, b.width, t);
     out.color = mix(a.color, b.color, t);
-    const QBrush brush = mixBrush(a.brush, b.brush, a.color, b.color, t);
+    Stroke first = a, last = b;
+    if (laidOutApart(a.brush, b.brush)) {
+        first.brush = unitGradient(a.brush);
+        last.brush = unitGradient(b.brush);
+    }
+    const QBrush brush = mixBrush(first.brush, last.brush, a.color, b.color, t);
     out.brush = brush;
-    if (brush.style() != Qt::NoBrush)
-        out.brush.setTransform(paintPlace(a, b, out.path, moved ? &travel : nullptr, t));
+    if (brush.style() != Qt::NoBrush) {
+        // Moved as one with its outline, the paint takes the very same step; otherwise it is placed by itself.
+        if (moved && first.brush.style() != Qt::NoBrush && last.brush.style() != Qt::NoBrush
+            && samePlace(first.brush.transform() * travel, last.brush.transform()))
+            out.brush.setTransform(first.brush.transform() * step);
+        else
+            out.brush.setTransform(paintPlace(first, last, out.path, moved ? &travel : nullptr, t));
+    }
+    if (t >= 0.5) {                 // line ends cannot be blended, so they change over half-way
+        out.cap = b.cap;
+        out.join = b.join;
+    }
     return out;
 }
 
@@ -359,7 +460,14 @@ Stroke fading(Stroke s, double amount)
     if (s.use)
         return s;                   // a placed symbol has no see-through setting: it stays until the next frame
     s.color = faded(s.color, amount);
-    if (const QGradient *g = s.brush.gradient()) {
+    if (s.brush.style() == Qt::TexturePattern) {
+        QImage faint = s.brush.textureImage().convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        QPainter paint(&faint);
+        paint.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+        paint.fillRect(faint.rect(), QColor(0, 0, 0, qBound(0, qRound(255 * amount), 255)));
+        paint.end();
+        s.brush.setTextureImage(faint);
+    } else if (const QGradient *g = s.brush.gradient()) {
         QGradient made = *g;
         QGradientStops stops = g->stops();
         for (QGradientStop &stop : stops)
@@ -388,7 +496,7 @@ QVector<int> partners(const Frame &from, const Frame &to)
     // A copied frame whose shapes were moved about keeps them in the same order.
     bool inOrder = from.size() == to.size();
     for (int i = 0; inOrder && i < from.size(); ++i)
-        inOrder = canPair(from[i], to[i]);
+        inOrder = canPair(from[i], to[i]) && (from[i].use || sameBuild(from[i].path, to[i].path));
     // ...unless one of them sits unchanged in another place in the list: something was taken out and something
     // else added. (Not checked for enormous drawings, where the search would slow playback down.)
     for (int i = 0; inOrder && from.size() <= 2000 && i < from.size(); ++i) {
@@ -443,6 +551,39 @@ QVector<int> partners(const Frame &from, const Frame &to)
     return of;
 }
 
+// Playing, exporting and onion skin ask about the same two drawings again and again, and on a big drawing the
+// answers are slow to work out, so the last few are kept. A drawing is known by the block of memory holding its
+// shapes: the copy kept here shares it, so any change to the drawing moves it to a new block.
+struct Pairing { Frame from, to; QVector<int> of; };
+struct Between { Frame from, to; double t; Frame out; };
+QVector<Pairing> pairings;      // newest first
+QVector<Between> betweens;
+
+void forgetKept()               // pictures in brushes must not outlive the application
+{
+    pairings.clear();
+    betweens.clear();
+}
+
+QVector<int> keptPartners(const Frame &from, const Frame &to)
+{
+    for (int i = 0; i < pairings.size(); ++i)
+        if (pairings[i].from.constData() == from.constData() && pairings[i].to.constData() == to.constData()
+            && pairings[i].from.size() == from.size() && pairings[i].to.size() == to.size()) {
+            pairings.move(i, 0);
+            return pairings.first().of;
+        }
+    static bool registered = false;
+    if (!registered) {
+        qAddPostRoutine(forgetKept);
+        registered = true;
+    }
+    pairings.prepend({from, to, partners(from, to)});
+    if (pairings.size() > 32)       // a glide on each of several layers, and the loop back to the start
+        pairings.removeLast();
+    return pairings.first().of;
+}
+
 } // namespace
 
 double eased(double progress, int ease)
@@ -457,7 +598,15 @@ Frame between(const Frame &from, const Frame &to, double t)
         return from;
     if (t >= 1)
         return to;
-    const QVector<int> of = partners(from, to);
+    for (int i = 0; i < betweens.size(); ++i) {
+        const Between &b = betweens[i];
+        if (b.t == t && b.from.constData() == from.constData() && b.to.constData() == to.constData()
+            && b.from.size() == from.size() && b.to.size() == to.size()) {
+            betweens.move(i, 0);
+            return betweens.first().out;
+        }
+    }
+    const QVector<int> of = keptPartners(from, to);
     QVector<bool> paired(to.size(), false);
     for (int j : of)
         if (j >= 0)
@@ -479,6 +628,9 @@ Frame between(const Frame &from, const Frame &to, double t)
         out.append(sameStroke(from[i], to[j]) ? from[i] : inBetween(from[i], to[j], t));
     }
     arrivals(to.size());
+    betweens.prepend({from, to, t, out});
+    if (betweens.size() > 8)        // onion skin asks for six at once
+        betweens.removeLast();
     return out;
 }
 

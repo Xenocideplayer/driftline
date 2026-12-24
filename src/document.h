@@ -2,6 +2,7 @@
 #pragma once
 #include <QBrush>
 #include <QColor>
+#include <QImage>
 #include <QObject>
 #include <QPainterPath>
 #include <QSharedPointer>
@@ -142,7 +143,8 @@ public:
     int addSymbol(const QString &name, const Frame &shapes);
     // Every placed copy shows the change. False (and nothing changes) for an unknown id, or shapes that would
     // make the symbol contain itself or nest too deeply.
-    bool setSymbolShapes(int id, const Frame &shapes);
+    // `brought`: a library the shapes may draw on; symbols this one lacks come along in the same step.
+    bool setSymbolShapes(int id, const Frame &shapes, const QVector<Symbol> &brought = {});
     bool renameSymbol(int id, const QString &name);
     bool removeSymbol(int id);                           // its placed copies turn back into ordinary shapes
     // A placed copy of a symbol, ready to be put in a drawing. An empty stroke (no use) for an unknown id.
@@ -164,6 +166,9 @@ public:
     // Adds unpacked shapes on top of the current drawing, and any symbols this library lacks, as one undo
     // step. Returns how many shapes were added. The caller checks canDraw().
     int pasteShapes(const Frame &shapes, const QVector<Symbol> &symbols);
+    // A picture arriving with these shapes that the drawing (or the last copy) already holds becomes that
+    // one, so it is kept once in memory and in the file however often it is pasted.
+    void sharePictures(Frame *shapes) const;
 
     // ----- sounds: each of these changes is one undo step -----
     const QVector<SoundClip> &sounds() const { return m_sounds; }
@@ -198,6 +203,7 @@ public:
 
 signals:
     void changed();                     // the drawing, the current frame or the current layer changed
+    void statusChanged();               // saved: nothing in the drawing is different
 
 private:
     struct State {
@@ -217,7 +223,7 @@ private:
         return {m_layers, m_holds, m_current, m_layer, page, background, m_revision, m_symbols, m_sounds};
     }
     void restore(const State &s);
-    void remember(QVector<State> &history, const State &s) const;
+    void trim(QVector<State> &history, int spare = 0) const;
     void refreshInstances();            // after symbols change: the boxes around placed copies
     void refreshShown();                // the same for the current drawing only, after a tool changed it
     int symbolIndex(int id) const;
@@ -227,6 +233,7 @@ private:
     QVector<int> m_holds;
     QVector<Symbol> m_symbols;
     QVector<SoundClip> m_sounds;
+    mutable QVector<QImage> m_copied;   // the pictures of the last copy, so that cut and paste shares them too
     int m_current = 0;
     int m_layer = 0;
     int m_fps = 12;

@@ -56,7 +56,7 @@ private:
     QByteArray m_previous;      // the last frame, to store only the part that changed
 };
 
-// How long each frame stays up, in the hundredths of a second GIF counts in.
+// How long each picture stays up, in the hundredths of a second GIF counts in. 0: too quick to show, left out.
 QVector<int> gifDelays(const Document &doc);
 bool exportGif(const Document &doc, const QString &path, const ExportOptions &options, QString *error,
                const ExportProgress &progress = {});

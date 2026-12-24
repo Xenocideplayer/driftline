@@ -7,6 +7,7 @@
 #include "palette.h"
 #include "recentfiles.h"
 #include "soundlane.h"
+#include "selection.h"
 #include "swfimport.h"
 #include "symbolpanel.h"
 
@@ -28,9 +29,11 @@
 #include <QScrollArea>
 #include <QPushButton>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QStatusBar>
+#include <QStyle>
 #include <QToolBar>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -59,23 +62,37 @@ MainWindow::MainWindow() : m_doc(this)
     resize(1180, 760);
     m_canvas = new Canvas(&m_doc);
     m_autosave = new Autosave(&m_doc, [this] { return m_file; }, this);
+    m_autosave->busy = [this] { return m_canvas->isDragging(); };
 
     m_tutorial = new Tutorial;
     m_dock = new QDockWidget("Tutorial", this);
-    m_dock->setWidget(m_tutorial);
+    auto *steps = new QScrollArea;     // long steps scroll rather than making a small window grow
+    steps->setWidget(m_tutorial);
+    steps->setWidgetResizable(true);
+    steps->setFrameShape(QFrame::NoFrame);
+    steps->setFocusPolicy(Qt::NoFocus);
+    steps->setMinimumWidth(270);
+    m_dock->setWidget(steps);
     m_dock->setFeatures(QDockWidget::DockWidgetClosable | QDockWidget::DockWidgetMovable);
     addDockWidget(Qt::RightDockWidgetArea, m_dock);
     m_dock->hide();
 
-    // The page with the frame strip underneath.
-    auto *middle = new QWidget;
-    auto *column = new QVBoxLayout(middle);
-    column->setContentsMargins(0, 0, 0, 0);
-    column->setSpacing(0);
-    column->addWidget(m_canvas, 1);
+    // The page with the frame strip underneath. The strip is a fixed dock so that it also runs under the side
+    // panels: opening one then takes room from the page only, and a small window does not have to grow.
+    setCentralWidget(m_canvas);
     m_strip = new FrameStrip(&m_doc, m_canvas);
-    column->addWidget(m_strip);
-    setCentralWidget(middle);
+    auto *timeline = new QDockWidget(this);
+    timeline->setObjectName("timelineDock");
+    timeline->setTitleBarWidget(new QWidget);
+    timeline->setFeatures(QDockWidget::NoDockWidgetFeatures);
+    timeline->setAllowedAreas(Qt::BottomDockWidgetArea);
+    timeline->toggleViewAction()->setVisible(false);    // not something to switch off
+    // The dock's dividing line takes the place of as much of the strip's top margin, so the page keeps its size.
+    QMargins margins = m_strip->layout()->contentsMargins();
+    margins.setTop(qMax(0, margins.top() - style()->pixelMetric(QStyle::PM_DockWidgetSeparatorExtent, nullptr, this)));
+    m_strip->layout()->setContentsMargins(margins);
+    timeline->setWidget(m_strip);
+    addDockWidget(Qt::BottomDockWidgetArea, timeline);
 
     m_hint = new QLabel;
     m_zoomLabel = new QLabel;
@@ -106,6 +123,8 @@ MainWindow::MainWindow() : m_doc(this)
     connect(m_canvas, &Canvas::toolChanged, this, &MainWindow::showTool);
     connect(m_canvas, &Canvas::settingsChanged, this, &MainWindow::refreshSettings);
     connect(&m_doc, &Document::changed, this, &MainWindow::refreshTitle);
+    connect(&m_doc, &Document::statusChanged, this, &MainWindow::refreshTitle);
+    setContextMenuPolicy(Qt::PreventContextMenu);    // Qt's own menu can hide the tools with no way back
     connect(m_tutorial, &Tutorial::closed, m_dock, &QWidget::hide);
     connect(m_dock, &QDockWidget::visibilityChanged, this, [this](bool) {
         if (m_dock->isHidden())
@@ -175,7 +194,13 @@ void MainWindow::addOption(QToolBar *bar, Tool tool, const ToolOption &option)
         slider->setRange(option.low, option.high);
         slider->setValue(option.get());
         slider->setFixedWidth(130);
-        connect(slider, &QSlider::valueChanged, this, changed);
+        // One drag of a slider is one undo step for what is picked; the next drag or click is another.
+        connect(slider, &QSlider::sliderReleased, this, [this] { sel::endSlide(m_canvas); });
+        connect(slider, &QSlider::valueChanged, this, [this, slider, changed](int value) {
+            if (!slider->isSliderDown())
+                sel::endSlide(m_canvas);
+            changed(value);
+        });
         m_optionRefresh.append([slider, get = option.get] {
             const QSignalBlocker quiet(slider);
             slider->setValue(get());
@@ -220,7 +245,7 @@ void MainWindow::buildOptions()
     file->setToolButtonStyle(Qt::ToolButtonTextOnly);
     addToolBar(Qt::TopToolBarArea, file);
     file->addAction("New", this, &MainWindow::newDrawing);
-    file->addAction("Open", this, &MainWindow::openDialog);
+    file->addAction("Open", this, [this] { openDialog(); });
     file->addAction("Save", this, [this] { save(false); });
     file->addSeparator();
     m_undo = file->addAction("Undo", m_canvas, &Canvas::undo);
@@ -298,6 +323,7 @@ void MainWindow::buildFillPanel()
     auto *panel = new FillPanel(m_canvas);
     auto *scroll = new QScrollArea;
     scroll->setWidget(panel);
+    scroll->setFocusPolicy(Qt::NoFocus);       // a click on the panel leaves the keys with the page
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
     scroll->setMinimumWidth(panel->sizeHint().width() + 24);
@@ -334,16 +360,21 @@ void MainWindow::buildMenus()
         if (maybeSave())
             openFile(path);
     });
-    add(file, "&Import Flash movie (.swf)...", {}, [this] { openDialog(); });
+    add(file, "&Import Flash movie (.swf)...", {}, [this] { openDialog(true); });
     add(file, "&Save", QKeySequence::Save, [this] { save(false); });
     add(file, "Save &as...", QKeySequence("Ctrl+Shift+S"), [this] { save(true); });
     file->addSeparator();
     add(file, "&Export (GIF, video, pictures)...", QKeySequence("Ctrl+E"), [this] {
         m_canvas->interrupt();
-        showExportDialog(this, &m_doc, m_doc.current());
-        m_tutorial->notify("export");
+        if (showExportDialog(this, &m_doc, m_doc.current()))
+            m_tutorial->notify("export");
     });
-    add(file, "Add a so&und (WAV or MP3)...", {}, [this] { m_strip->findChild<SoundLane *>()->chooseSound(); });
+    #ifdef Q_OS_WIN
+    const char *addSound = "Add a so&und (WAV or MP3)...";
+#else
+    const char *addSound = "Add a so&und (WAV)...";
+#endif
+    add(file, addSound, {}, [this] { m_strip->findChild<SoundLane *>()->chooseSound(); });
     add(file, "&Page size and colour...", {}, [this] { pageSettings(); });
     file->addSeparator();
     add(file, "E&xit", QKeySequence("Ctrl+Q"), [this] { close(); });
@@ -366,9 +397,9 @@ void MainWindow::buildMenus()
     add(frame, "&Copy frame", QKeySequence("D"), [this] { m_canvas->addFrame(true); });
     add(frame, "&Delete frame", {}, [this] { m_canvas->removeFrame(); });
     frame->addSeparator();
-    add(frame, "&Previous frame", {}, [this] { m_canvas->goToFrame(m_doc.current() - 1); })
+    add(frame, "&Previous frame", {}, [this] { m_canvas->goToFrame(m_canvas->shownFrame() - 1); })
         ->setShortcuts({QKeySequence(Qt::Key_Left), QKeySequence(Qt::Key_Comma)});
-    add(frame, "Ne&xt frame", {}, [this] { m_canvas->goToFrame(m_doc.current() + 1); })
+    add(frame, "Ne&xt frame", {}, [this] { m_canvas->goToFrame(m_canvas->shownFrame() + 1); })
         ->setShortcuts({QKeySequence(Qt::Key_Right), QKeySequence(Qt::Key_Period)});
     add(frame, "P&lay / stop", {}, [this] { m_canvas->togglePlayback(); })
         ->setShortcuts({QKeySequence(Qt::Key_Return), QKeySequence(Qt::Key_Enter)});
@@ -403,7 +434,14 @@ void MainWindow::buildMenus()
                 "<tr><td><b>N / D</b></td><td>New frame / copy frame</td></tr>"
                 "<tr><td><b>Left / Right</b></td><td>Previous / next frame</td></tr>"
                 "<tr><td><b>Enter</b></td><td>Play or stop the animation</td></tr>"
-                "<tr><td><b>K</b></td><td>Onion skin on or off</td></tr></table>";
+                "<tr><td><b>K</b></td><td>Onion skin on or off</td></tr>"
+                "<tr><td><b>, / .</b></td><td>Previous / next frame, even with shapes picked</td></tr>"
+                "<tr><td><b>Ctrl+X / Ctrl+A</b></td><td>Cut / select all</td></tr>"
+                "<tr><td><b>F8 / Ctrl+B</b></td><td>Make a symbol / break a copy apart</td></tr>"
+                "<tr><td><b>Ctrl+L</b></td><td>Show the symbol library</td></tr>"
+                "<tr><td><b>Ctrl+= / Ctrl+-</b></td><td>Zoom in / out</td></tr>"
+                "<tr><td><b>Ctrl+0 / Ctrl+1</b></td><td>Fit the page / actual size</td></tr>"
+                "<tr><td><b>Ctrl+N / Ctrl+O</b></td><td>New / open a drawing</td></tr></table>";
         QMessageBox::information(this, "Shortcuts", text);
     });
     add(help, "&About Driftline", {}, [this] {
@@ -448,8 +486,10 @@ void MainWindow::pageSettings()
     QColor background = m_doc.background;
     if (!editPage(this, &size, &background))
         return;
+    const bool resized = size != m_doc.page;
     m_doc.setPage(size, background);
-    m_canvas->fitPage();
+    if (resized)
+        m_canvas->fitPage();
 }
 
 bool MainWindow::recoverWork()
@@ -505,7 +545,8 @@ bool MainWindow::openFile(const QString &path)
         QMessageBox::warning(this, "Couldn't open that", error);
         return false;
     }
-    m_file = path;
+    // In full, so that a backup still knows where this is when started from another folder.
+    m_file = QFileInfo(path).absoluteFilePath();
     recent::add(path);
     refreshTitle();
     m_canvas->fitPage();
@@ -542,13 +583,14 @@ bool MainWindow::importSwf(const QString &path)
     return true;
 }
 
-void MainWindow::openDialog()
+void MainWindow::openDialog(bool moviesOnly)
 {
     m_canvas->interrupt();
     if (!maybeSave())
         return;
-    const QString path = QFileDialog::getOpenFileName(this, "Open drawing", QString(),
-                                                      "Drawings and Flash movies (*.drift *.swf);;All files (*)");
+    const QString path = QFileDialog::getOpenFileName(
+        this, moviesOnly ? "Import Flash movie" : "Open drawing", QString(),
+        moviesOnly ? "Flash movies (*.swf);;All files (*)" : "Drawings and Flash movies (*.drift *.swf);;All files (*)");
     if (!path.isEmpty())
         openFile(path);
 }
@@ -558,12 +600,20 @@ bool MainWindow::save(bool askName)
     m_canvas->interrupt();
     QString path = m_file;
     if (path.isEmpty() || askName) {
-        path = QFileDialog::getSaveFileName(this, "Save drawing", path.isEmpty() ? m_suggestedName : path,
+        path = QFileDialog::getSaveFileName(this, "Save drawing", path.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)
+                                                              + "/" + m_suggestedName : path,
                                             "Driftline drawings (*.drift)");
         if (path.isEmpty())
             return false;
-        if (QFileInfo(path).suffix().isEmpty())
+        if (QFileInfo(path).suffix().compare("drift", Qt::CaseInsensitive) != 0) {
             path += ".drift";
+            // The dialog asked about the name as typed, not about this one.
+            if (QFileInfo::exists(path)
+                && QMessageBox::question(this, "Replace the drawing?",
+                                         QFileInfo(path).fileName() + " is already there. Replace it?")
+                       != QMessageBox::Yes)
+                return false;
+        }
     }
     QString error;
     if (!m_doc.save(path, &error)) {
@@ -608,6 +658,7 @@ void MainWindow::showWelcome()
 
 void MainWindow::closeEvent(QCloseEvent *e)
 {
+    m_canvas->setFocus();      // a name still being typed is taken first, so it counts as a change
     if (maybeSave())
         e->accept();
     else

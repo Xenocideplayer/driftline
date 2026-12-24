@@ -259,11 +259,11 @@ void ExportDialog::accept()
     QDialog::accept();
 }
 
-void showExportDialog(QWidget *parent, Document *doc, int currentFrame)
+bool showExportDialog(QWidget *parent, Document *doc, int currentFrame)
 {
     ExportDialog dialog(doc, parent);
     if (dialog.exec() != QDialog::Accepted)
-        return;
+        return false;
     const ExportKind kind = dialog.kind();
     const KindInfo &k = info(kind);
 
@@ -275,16 +275,23 @@ void showExportDialog(QWidget *parent, Document *doc, int currentFrame)
         parent, "Export", QString("%1/drawing.%2").arg(folder, QString(k.suffix)), k.filter, nullptr,
         kind == ExportKind::Pictures ? QFileDialog::DontConfirmOverwrite : QFileDialog::Options());
     if (path.isEmpty())
-        return;
-    if (QFileInfo(path).suffix().compare(k.suffix, Qt::CaseInsensitive) != 0)
+        return false;
+    if (QFileInfo(path).suffix().compare(k.suffix, Qt::CaseInsensitive) != 0) {
         path += QString(".") + k.suffix;
+        // The dialog asked about the name as typed, not about this one.
+        if (kind != ExportKind::Pictures && QFileInfo::exists(path)
+            && QMessageBox::question(parent, "Replace the file?",
+                                     QFileInfo(path).fileName() + " is already there. Replace it?")
+                   != QMessageBox::Yes)
+            return false;
+    }
     settings.setValue("export/folder", QFileInfo(path).path());
     if (kind == ExportKind::Pictures && anyExists(*doc, path)
         && QMessageBox::question(parent, "Replace pictures?",
                                  QString("Some pictures named %1 and so on are already in that folder. Replace them?")
                                      .arg(QFileInfo(sequenceName(path, 0)).fileName()))
                != QMessageBox::Yes)
-        return;
+        return false;
 
     QProgressDialog busy(k.busy, "Cancel", 0, 1, parent);
     busy.setWindowTitle("Export");
@@ -301,4 +308,5 @@ void showExportDialog(QWidget *parent, Document *doc, int currentFrame)
         QMessageBox::information(parent, "Export finished", doneMessage(kind, *doc, path));
     else if (!error.isEmpty())
         QMessageBox::warning(parent, "Couldn't export", error);
+    return ok;
 }

@@ -343,6 +343,53 @@ private slots:
         QCOMPARE(canvas->grab().toImage(), square);
     }
 
+    // Shift + wheel slides the page sideways, and Shift is also what makes a square: the shape being dragged
+    // has to follow at once, or letting go would give something other than what was showing.
+    void scrollingSidewaysMidDragKeepsThePreviewHonest()
+    {
+        canvas->setTool(Tool::Rect);
+        set().color = Red;
+        set().fillColor = Sky;
+        mouse(canvas, QEvent::MouseButtonPress, {100, 100}, Qt::LeftButton, Qt::ShiftModifier);
+        mouse(canvas, QEvent::MouseMove, {300, 250}, Qt::LeftButton, Qt::ShiftModifier);
+        const QPointF at = canvas->toScreen({300, 250});
+        QWheelEvent wheel(at, canvas->mapToGlobal(at), {}, {0, 240}, Qt::LeftButton, Qt::ShiftModifier,
+                          Qt::NoScrollPhase, false);
+        QApplication::sendEvent(canvas, &wheel);
+        const QPointF now = canvas->toDoc(at);                     // the pointer has not moved; the page has
+        QVERIFY(std::abs(now.x() - 300) > 50);
+        const QImage preview = canvas->grab().toImage();
+        mouse(canvas, QEvent::MouseButtonRelease, now, Qt::LeftButton, Qt::ShiftModifier);
+        QCOMPARE(doc->strokes().size(), 2);
+        const QRectF box = doc->strokes()[1].path.boundingRect();
+        QVERIFY(samePoint(box.topLeft(), {100, 100}));
+        QVERIFY(std::abs(box.width() - 150) < 1e-6 && std::abs(box.height() - 150) < 1e-6);   // 150 is now the longer pull
+        QCOMPARE(canvas->grab().toImage(), preview);
+    }
+
+    // Alt is a modifier here (draw from the middle), so tapping it while a shape is being dragged must not
+    // hand the keyboard to the menu bar the way a lone Alt normally does.
+    void altTappedMidDragLeavesTheKeyboardWithThePage()
+    {
+        canvas->setTool(Tool::Rect);
+        canvas->setFocus();
+        QVERIFY(canvas->hasFocus());
+        mouse(canvas, QEvent::MouseButtonPress, {300, 300});
+        mouse(canvas, QEvent::MouseMove, {400, 350});
+        const QImage loose = canvas->grab().toImage();
+        QTest::keyPress(canvas, Qt::Key_Alt);
+        QVERIFY(canvas->grab().toImage() != loose);                // drawn from the middle at once
+        QTest::keyRelease(canvas, Qt::Key_Alt);
+        QCOMPARE(canvas->grab().toImage(), loose);
+        QVERIFY(canvas->hasFocus());
+        QVERIFY(!window->menuBar()->activeAction());
+        QTest::keyPress(canvas, Qt::Key_Shift);                    // so the next modifier still arrives
+        QVERIFY(canvas->grab().toImage() != loose);
+        mouse(canvas, QEvent::MouseButtonRelease, {400, 350}, Qt::LeftButton, Qt::ShiftModifier);
+        QTest::keyRelease(canvas, Qt::Key_Shift);
+        QCOMPARE(doc->strokes()[0].path.boundingRect(), QRectF(300, 300, 100, 100));
+    }
+
     // The colour button, wired the way the window wires it, all the way through to what gets drawn.
     void noColourFromTheButtonLeavesTheInsideEmpty()
     {

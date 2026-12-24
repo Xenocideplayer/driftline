@@ -121,6 +121,69 @@ private slots:
         QCOMPARE(seams(frame, outline, QRectF(360, 280, 30, 40), 16), QString());
     }
 
+    void sharpCornersAreFilledWithGapClosingOn()
+    {
+        // Gap closing keeps the colour out of places narrower than the gap, and the point of a sharp corner
+        // is one: it was left bare.
+        for (double tip : {40.0, 25.0, 12.0}) {
+            for (double gap : {3.0, 12.0}) {
+                const double h = 200 * std::tan(tip * M_PI / 360);
+                QPainterPath outline(QPointF(200, 300));
+                outline.lineTo(400, 300 - h);
+                outline.lineTo(400, 300 + h);
+                outline.closeSubpath();
+                Frame frame{{outline, QColor(20, 20, 20), 3}};
+                const FillPlan plan = planFill(frame, {380, 300}, Page, gap, 1);
+                QCOMPARE(plan.kind, FillPlan::Insert);
+                QVERIFY(QRectF(200, 300 - h, 200, 2 * h).adjusted(-0.01, -0.01, 0.01, 0.01).contains(plan.path.boundingRect()));
+                apply(frame, plan);
+                const QString what = seams(frame, outline, QRectF(190, 290 - h, 220, 2 * h + 20), 4);
+                QVERIFY2(what.isEmpty(), qPrintable(QString("tip %1 gap %2: %3").arg(tip).arg(gap).arg(what)));
+
+                // A click out in the point, narrower than the gap, recolours the fill like one anywhere else.
+                const FillPlan again = planFill(frame, {200 + 0.6 * (gap + 3) / std::tan(tip * M_PI / 360), 300},
+                                                Page, gap, 1);
+                QCOMPARE(again.kind, FillPlan::Recolour);
+                QCOMPARE(again.index, 0);
+            }
+        }
+    }
+
+    void nooksAreFilledButGapsStillHold()
+    {
+        // A room with a dead-end passage 6 wide, and a 5 unit break in its wall: with gaps closed up to 12 the
+        // passage is coloured with the room, and nothing gets out through the break.
+        QPainterPath wall(QPointF(100, 100));
+        for (QPointF q : {QPointF(300, 100), QPointF(300, 196), QPointF(380, 196), QPointF(380, 204), QPointF(300, 204),
+                          QPointF(300, 300), QPointF(100, 300), QPointF(100, 105)})
+            wall.lineTo(q);
+        const Frame frame{{wall, QColor(20, 20, 20), 2}};
+        QVERIFY(planFill(frame, {200, 200}, Page, 0, 1).path.contains(QPointF(700, 500)));
+        const FillPlan plan = planFill(frame, {200, 200}, Page, 12, 1);
+        QCOMPARE(plan.kind, FillPlan::Insert);
+        QVERIFY(plan.path.contains(QPointF(370, 200)));
+        QVERIFY(!plan.path.contains(QPointF(700, 500)));
+        QVERIFY(!plan.path.contains(QPointF(90, 150)));
+        QVERIFY(plan.path.boundingRect().left() > 90);
+    }
+
+    void clickBesideALineWhenZoomedRightIn()
+    {
+        // Three screen pixels inside the line's edge is not "on the line", however far in the page is zoomed.
+        const Frame frame{pencil(arc({300, 300}, 80))};
+        for (double pixel : {1.0, 0.1, 0.01}) {
+            const geo::Poly middle = geo::flatten(frame[0].path, pixel / 100).first();
+            for (int i = 1; i + 1 < middle.size(); i += qMax(1, int(middle.size() / 40))) {
+                const QPointF along = middle[i + 1] - middle[i - 1];
+                QPointF inward = QPointF(-along.y(), along.x()) / std::hypot(along.x(), along.y());
+                if (QPointF::dotProduct(inward, QPointF(300, 300) - middle[i]) < 0)
+                    inward = -inward;
+                const FillPlan plan = planFill(frame, middle[i] + inward * (1.5 + 3 * pixel), Page, 0, pixel);
+                QVERIFY2(plan.kind == FillPlan::Insert, qPrintable(QString("pixel %1: %2").arg(pixel).arg(plan.reason)));
+            }
+        }
+    }
+
     void gapLeaksUnlessClosed()
     {
         const Frame frame{pencil(arc({300, 300}, 80, 0.06, 2 * M_PI - 0.06))};   // about 7 units open

@@ -73,7 +73,8 @@ QVector<QRgb> medianCut(QVector<Counted> colors, int wanted)
         if (box.score == 0)
             break;
         std::sort(colors.begin() + box.from, colors.begin() + box.to, [&box](const Counted &a, const Counted &b) {
-            return channel(a.color, box.widest) < channel(b.color, box.widest);
+            const int x = channel(a.color, box.widest), y = channel(b.color, box.widest);
+            return x != y ? x < y : a.color < b.color;     // the same file on every system
         });
         qint64 pixels = 0, seen = 0;
         for (int i = box.from; i < box.to; ++i)
@@ -194,6 +195,8 @@ QByteArray lzwPacked(const QByteArray &pixels, int minCodeBits)
         prefix = pixel;
     }
     blocks.put(prefix, bits);
+    if (next == (1 << bits) && bits < 12)    // the reader widens after that last code, so must the end code
+        ++bits;
     blocks.put(endCode, bits);
     blocks.finish();
     return out;
@@ -318,6 +321,8 @@ QByteArray ColorMatcher::match(const QImage &frame)
         const QRgb *row = reinterpret_cast<const QRgb *>(frame.constScanLine(y));
         QRgb last = 0;
         int index = -1;
+        const Mix *mix = nullptr;       // good until mixFor is next called
+        QRgb mixed = 0;
         for (int x = 0; x < frame.width(); ++x) {
             if (m_transparent >= 0 && qAlpha(row[x]) < SeeThroughBelow) {
                 *to++ = char(m_transparent);
@@ -325,7 +330,11 @@ QByteArray ColorMatcher::match(const QImage &frame)
             }
             const QRgb color = row[x] | 0xff000000;
             if (m_dither) {
-                *to++ = char(mixFor(color)[Pattern[y & 3][x & 3]]);
+                if (!mix || color != mixed) {   // flat areas are long runs of one colour
+                    mix = &mixFor(color);
+                    mixed = color;
+                }
+                *to++ = char((*mix)[Pattern[y & 3][x & 3]]);
                 continue;
             }
             if (index < 0 || color != last) {
@@ -445,11 +454,17 @@ QVector<int> gifDelays(const Document &doc)
 {
     QVector<int> delays;
     int ticks = 0, written = 0;
-    for (const Moment &moment : moments(doc)) {
-        ticks += moment.ticks;
+    const QVector<Moment> all = moments(doc);
+    for (int i = 0; i < all.size(); ++i) {
+        ticks += all[i].ticks;
         // Aim each frame's end at the true time, so rounding never adds up over a long animation.
-        // Players slow frames shorter than 2 hundredths right down, so nothing is shorter than that.
-        const int delay = std::max(2, qRound(ticks * 100.0 / doc.fps()) - written);
+        int delay = qRound(ticks * 100.0 / doc.fps()) - written;
+        // Players slow frames shorter than 2 hundredths right down. Above 50 pictures a second there is not
+        // room for them all: one whose time has already been used up is left out (never the last).
+        if (delay > 0 || i + 1 == all.size())
+            delay = std::max(2, delay);
+        else
+            delay = 0;
         delays.append(delay);
         written += delay;
     }
@@ -491,7 +506,8 @@ bool exportGif(const Document &doc, const QString &path, const ExportOptions &op
     for (int f = 0; f < frames; ++f) {
         if (progress && !progress(frames + f, frames * 2))
             return false;
-        gif.addFrame(matcher.match(picture(f)), delays[f]);
+        if (delays[f] > 0)
+            gif.addFrame(matcher.match(picture(f)), delays[f]);
     }
     return gif.close(error);
 }

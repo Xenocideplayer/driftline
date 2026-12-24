@@ -11,9 +11,24 @@
 #include <QSpinBox>
 #include <QTemporaryDir>
 #include <QTimer>
+#include "palette.h"
+#include <QToolButton>
+#include <QSlider>
+#include <QComboBox>
+#include <QCheckBox>
 
 class CoreTests : public GuiTest {
     Q_OBJECT
+private:
+    // A control the person can see in the window, found by the words on it.
+    template <class T> T *seen(const QString &text = QString())
+    {
+        for (T *w : window->findChildren<T *>())
+            if (w->isVisible() && (text.isEmpty() || w->property("text").toString() == text))
+                return w;
+        return nullptr;
+    }
+
 private slots:
     void pencilSmoothsWobbles()
     {
@@ -249,6 +264,7 @@ private slots:
         window->startTutorial();
         Tutorial *t = window->tutorial();
         QTemporaryDir dir;
+        QStringList pretended;
         for (int step = 0; step < Tutorial::steps().size(); ++step) {
             QCOMPARE(t->currentStep(), step);
             const QStringList want = Tutorial::steps()[step].doneWhen;
@@ -318,8 +334,81 @@ private slots:
                     window->findChild<QAbstractButton *>("addLayer")->click();
                 } else if (action == "still") {
                     window->findChild<QAbstractButton *>("still")->click();   // the top row: the new layer
+                } else if (action == "smoothing") {
+                    QSlider *smoothing = nullptr;            // the first slider showing for the pencil
+                    window->selectTool(Tool::Pencil);
+                    for (QSlider *s : window->findChildren<QSlider *>())
+                        if (!smoothing && s->isVisible() && s->maximum() == 100)
+                            smoothing = s;
+                    QVERIFY(smoothing);
+                    smoothing->setValue(80);
+                } else if (action == "tidy") {
+                    window->selectTool(Tool::Pencil);
+                    QComboBox *style = nullptr;               // not the tutorial's own list of lessons
+                    for (QComboBox *c : window->findChildren<QComboBox *>())
+                        if (c->isVisible() && c->itemText(0) == "Tidy shapes")
+                            style = c;
+                    QVERIFY(style);
+                    style->setCurrentIndex(0);
+                } else if (action == "wholeerase") {
+                    window->selectTool(Tool::Eraser);
+                    QTRY_VERIFY(seen<QCheckBox>("Whole lines"));   // the bar lays itself out a moment later
+                    seen<QCheckBox>("Whole lines")->click();
+                } else if (action == "pan") {
+                    QTest::keyPress(canvas, Qt::Key_Space);
+                    drag(canvas, {{300, 300}, {330, 320}});
+                    QTest::keyRelease(canvas, Qt::Key_Space);
+                    canvas->fitPage();
+                } else if (action == "color") {
+                    ColorButton *line = nullptr;
+                    for (ColorButton *b : window->findChildren<ColorButton *>())
+                        if (!line && b->isVisible())
+                            line = b;
+                    QVERIFY(line);
+                    emit line->colorChosen(QColor(20, 60, 200));   // what a click in its palette sends
+                } else if (action == "fillstyle") {
+                    window->selectTool(Tool::Rect);
+                    auto *open = window->findChild<QToolButton *>("fillStyle");
+                    QTRY_VERIFY(open->isVisible());
+                    open->click();
+                    auto *blend = seen<QPushButton>("Straight blend");
+                    QVERIFY(blend);
+                    blend->click();
+                    const int had = doc->strokes().size();
+                    drag(canvas, {{620, 180}, {700, 240}});   // adds the fill, then its outline
+                    QVERIFY(doc->strokes().size() > had && doc->strokes()[had].brush.gradient());
+                    seen<QPushButton>("One colour")->click();
+                    open->click();
+                } else if (action == "scale") {
+                    window->selectTool(Tool::Rect);
+                    const int had = doc->strokes().size();
+                    drag(canvas, {{620, 60}, {700, 120}});       // the fill, then its outline
+                    window->selectTool(Tool::Select);
+                    click(canvas, {660, 90});                    // inside: the fill is picked
+                    const QRectF before = doc->strokes()[had].path.boundingRect();
+                    const double pad = 4 * canvas->pixel();      // the box sits a little clear of the shape
+                    const QPointF corner = before.bottomRight() + QPointF(pad, pad);
+                    drag(canvas, {corner, corner + QPointF(30, 20)});
+                    QVERIFY(doc->strokes()[had].path.boundingRect().width() > before.width() + 20);
+                } else if (action == "symbol") {
+                    window->selectTool(Tool::Select);
+                    click(canvas, {760, 40});
+                    click(canvas, {680, 100});
+                    QTest::keyClick(window.get(), Qt::Key_F8);
+                    QCOMPARE(doc->symbols().size(), 1);
+                    canvas->setFocus();                      // keeps the name shown
+                } else if (action == "glide") {
+                    canvas->addFrame(false);
+                    window->selectTool(Tool::Rect);
+                    drag(canvas, {{100, 100}, {160, 160}});
+                    canvas->addFrame(true);
+                    canvas->goToFrame(doc->current() - 1);
+                    auto *glide = window->findChild<QCheckBox *>("glide");
+                    QVERIFY(glide && glide->isEnabled());
+                    glide->click();
                 } else {
-                    t->notify(action);   // needs a dialog or a drag outside the page
+                    pretended << action;
+                    t->notify(action);   // saving and exporting open the system's file windows
                 }
                 QVERIFY2(t->stepDone(), qPrintable(Tutorial::steps()[step].title));
             }
@@ -333,6 +422,7 @@ private slots:
                 }
             }
         }
+        QCOMPARE(pretended, QStringList({"save", "export"}));
         QVERIFY(!t->isRunning());
         window->startTutorial(3);
         QVERIFY(t->isRunning());

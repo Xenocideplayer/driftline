@@ -490,6 +490,7 @@ void FrameStrip::refreshGlide()
                                  "\"Show for\" sets how long the glide takes.");
     m_ease->setCurrentIndex(tween.ease < -33 ? 1 : tween.ease > 33 ? 2 : 0);
     m_ease->setEnabled(possible && tween.on);
+    m_ease->setVisible(tween.on);       // a greyed "Steady" on its own says nothing
 }
 
 void FrameStrip::refresh()

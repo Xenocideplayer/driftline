@@ -65,12 +65,12 @@ QPainterPath inkOf(const Stroke &line, double extra, double tolerance)
     return pen.createStroke(line.path);
 }
 
-bool onLine(const Stroke &line, QPointF at)
+bool onLine(const Stroke &line, QPointF at, double pixel)
 {
     const double reach = line.width / 2;
     if (!line.path.controlPointRect().adjusted(-reach, -reach, reach, reach).contains(at))
         return false;
-    for (const geo::Poly &poly : geo::flatten(line.path, line.width / 16))
+    for (const geo::Poly &poly : geo::flatten(line.path, std::min(line.width / 16, pixel / 4)))   // to the pixel when zoomed in
         if (geo::distanceToPoly(at, poly) <= reach)
             return true;
     return false;
@@ -234,6 +234,58 @@ QPainterPath grown(const QVector<Loop> &piece, const Frame &cutters, double gap,
     return wide;
 }
 
+// Gap closing keeps the colour out of every place narrower than the gap, which leaves sharp corners and
+// narrow nooks of the area bare. This is each part of the true area that the fill missed (seen: what is open
+// with the lines at half their thickness, so that an edge only just under a line counts as missed too and no
+// hairline shows), grown by under further beneath its lines, unless it leads on to another area: that is a leak
+// through a gap. outside (if given) is set when a part reaches beyond the part looked at.
+QPainterPath nooks(const QPainterPath &full, const QPainterPath &seen, QPointF spot, const Loops &areas,
+                   double under, double tolerance, const QRectF &reachable, bool *outside)
+{
+    QPainterPath whole;
+    for (const Loop &loop : Loops(seen).pieceAt(spot)) {
+        whole.addPolygon(loop);
+        whole.closeSubpath();
+    }
+    const Loops missed(whole.subtracted(full));
+    QVector<int> depth(missed.loops.size(), 0);
+    for (int i = 0; i < missed.loops.size(); ++i)
+        for (int other = 0; other < missed.loops.size(); ++other)
+            depth[i] += missed.inside(i, other);
+    QPainterPathStroker pen;
+    pen.setWidth(2 * under);
+    pen.setJoinStyle(Qt::RoundJoin);
+    QPainterPath parts;         // they do not overlap, so they are all rounded out and added in one go
+    for (int i = 0; i < missed.loops.size(); ++i) {
+        const QRectF box = missed.bounds[i];
+        if (depth[i] % 2 || std::abs(signedArea(missed.loops[i])) < tolerance * tolerance / 1000)
+            continue;           // a hole, or a sliver left by the arithmetic that is far too small to see
+        bool leads = false;
+        for (int area = 0; area < areas.loops.size() && !leads; ++area) {
+            if (!box.intersects(areas.bounds[area]))
+                continue;
+            for (const QPointF &corner : areas.loops[area])
+                if ((leads = missed.holds(i, corner)))
+                    break;
+        }
+        if (leads)
+            continue;
+        if (outside && !reachable.contains(box))
+            *outside = true;
+        for (int k = 0; k < missed.loops.size(); ++k) {
+            if (k == i || (depth[k] == depth[i] + 1 && missed.inside(k, i))) {
+                parts.addPolygon(missed.loops[k]);
+                parts.closeSubpath();
+            }
+        }
+    }
+    if (parts.isEmpty())
+        return parts;
+    // Round their edges out under the lines beside them, as far as the middle of the thinnest.
+    int pieces = 0;
+    return parts.united(straightened(pen.createStroke(parts), tolerance, pieces));
+}
+
 FillPlan refusal(const QString &reason)
 {
     FillPlan plan;
@@ -261,7 +313,7 @@ FillPlan planWithin(const Frame &frame, int top, QPointF click, const QRectF &sh
         cutters.append(s);
         if (s.fill)
             continue;
-        if (onLine(s, click))
+        if (onLine(s, click, pixel))
             return refusal("That is a line. Click inside a shape to fill it.");
         thinnest = thinnest > 0 ? std::min(thinnest, s.width) : s.width;
         besideLine = besideLine || s.path.controlPointRect().contains(click);
@@ -300,8 +352,20 @@ FillPlan planWithin(const Frame &frame, int top, QPointF click, const QRectF &sh
 
     const Loops loops(open);
     const QPointF spot = open.contains(click) ? click : loops.nearestSpot(click, gap / 2 + 4 * tolerance, tolerance);
+    // Gap closing has sealed the space clicked in: filling the swollen ink would leave a halo round the lines.
+    // (Asked of the lines themselves: round a very small loop, Qt's outline of fat ink has a hole that is not there.)
+    const bool sealed = gap > 0 && std::any_of(cutters.cbegin(), cutters.cend(), [&](Stroke s) {
+        if (s.fill)
+            return false;
+        s.width += gap - 4 * tolerance;
+        return onLine(s, spot, pixel);
+    });
+    if (gap > 0 && (sealed || !open.contains(spot)))
+        return planWithin(frame, top, click, sheet, 0, pixel, reachable, escaped);
     const QVector<Loop> piece = loops.pieceAt(spot);
     const QString tooSmall = "That spot is too small to fill. Zoom in, or turn Close gaps down.";
+    if (piece.isEmpty() && top >= 0 && gap > 0)      // a narrow part of a fill: there is nothing to leak from
+        return planWithin(frame, top, click, sheet, 0, pixel, reachable, escaped);
     if (piece.isEmpty())
         return refusal(tooSmall);
     const QRectF around = piece.first().boundingRect();
@@ -320,7 +384,24 @@ FillPlan planWithin(const Frame &frame, int top, QPointF click, const QRectF &sh
         return plan;
     }
 
-    const QPainterPath full = grown(piece, cutters, gap, pixel, tolerance).intersected(base);
+    QPainterPath full = grown(piece, cutters, gap, pixel, tolerance).intersected(base);
+    if (gap > 0) {
+        QPainterPath thin;
+        thin.setFillRule(Qt::WindingFill);
+        for (const Stroke &s : std::as_const(cutters))
+            if (!s.fill)
+                thin.addPath(straightened(inkOf(s, -s.width / 2, tolerance), tolerance, pieces));
+        QPainterPath seen = base.subtracted(thin);
+        for (const QPainterPath &cover : std::as_const(covers))
+            seen = seen.subtracted(cover);
+        bool outside = false;
+        full = full.united(nooks(full, seen, spot, loops, thinnest / 4, tolerance, reachable, &outside)
+                               .intersected(base));
+        if (escaped && outside) {
+            *escaped = true;
+            return {};
+        }
+    }
     if (full.isEmpty() || !full.contains(click))
         return refusal(tooSmall);
     plan.kind = FillPlan::Insert;

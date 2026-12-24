@@ -50,7 +50,7 @@ private:
     void showColors();
     void buildFillPanel();
     void newDrawing();
-    void openDialog();
+    void openDialog(bool moviesOnly = false);
     bool save(bool askName);
     bool maybeSave();
 

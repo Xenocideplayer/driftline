@@ -54,11 +54,13 @@ void fillSample(Document *doc)
     doc->setFps(10);
 }
 
+#ifdef Q_OS_WIN   // only the tests that read an MP4 back use it
 bool closeTo(const QColor &a, const QColor &b, int slack)
 {
     return std::abs(a.red() - b.red()) <= slack && std::abs(a.green() - b.green()) <= slack
            && std::abs(a.blue() - b.blue()) <= slack;
 }
+#endif
 
 // A WAV file holding a steady tone.
 QByteArray tone(double seconds)

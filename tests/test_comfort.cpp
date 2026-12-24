@@ -6,10 +6,13 @@
 #include "pagedialog.h"
 #include "recentfiles.h"
 
+#include <QCheckBox>
 #include <QColorDialog>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QFileDialog>
+#include <QMenuBar>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
@@ -312,6 +315,68 @@ private slots:
         QCOMPARE(QJsonDocument::fromJson(note.readAll()).object()["file"].toString(), file);
     }
 
+    void backupThatFailedIsTriedAgainWithoutMoreDrawing()
+    {
+        emptyRecoveryFolder();
+        Document d;
+        Autosave a(&d, [] { return QString(); }, nullptr, 40, 300);
+        QSignalSpy trouble(&a, &Autosave::troubleChanged);
+        QDir().mkpath(a.backupFile());                     // a folder in the way, for now
+        drawLine(&d, 100);
+        QTRY_COMPARE(trouble.size(), 1);
+        QVERIFY(QDir().rmdir(a.backupFile()));
+        QTRY_VERIFY(QFileInfo(a.backupFile()).isFile());   // nothing more was drawn
+        QTRY_COMPARE(trouble.size(), 2);
+    }
+
+    void recoveredBackupIsKeptUntilTheDrawingIsSafe()
+    {
+        emptyRecoveryFolder();
+        Document lost;
+        drawALot(&lost);
+        const QString crashed = leaveCrashBehind(lost, QString());
+        QVERIFY(!crashed.isEmpty());
+        Document d;
+        Autosave a(&d, [] { return QString(); }, nullptr, 40, 5000);
+        QSignalSpy trouble(&a, &Autosave::troubleChanged);
+        QDir().mkpath(a.backupFile());                     // this window cannot write its own
+        {
+            const QVector<Autosave::Found> found = Autosave::leftBehind();
+            QCOMPARE(found.size(), 1);
+            QString error;
+            QVERIFY2(a.restore(found[0], &error), qPrintable(error));
+        }
+        QTRY_COMPARE(trouble.size(), 1);
+        QVERIFY(QFile::exists(crashed));                   // still the only copy
+        QVERIFY(Autosave::leftBehind().isEmpty());         // and no other window offers it meanwhile
+        QVERIFY(QDir().rmdir(a.backupFile()));
+        QTemporaryDir dir;
+        QString error;
+        QVERIFY2(d.save(dir.filePath("mine.drift"), &error), qPrintable(error));
+        QVERIFY(!QFile::exists(crashed));
+        QVERIFY(QDir(Autosave::folder()).isEmpty());
+    }
+
+    void drawingOpenedByAShortNameIsRememberedInFull()
+    {
+        QTemporaryDir dir;
+        Document made;
+        QString error;
+        const QString name = QString::fromUtf8("\xd1\x80\xd0\xbe\xd0\xb1\xd0\xbe\xd1\x82 \xe7\x8c\xab.drift");
+        QVERIFY2(made.save(dir.filePath(name), &error), qPrintable(error));
+        const QString before = QDir::currentPath();
+        QVERIFY(QDir::setCurrent(dir.path()));
+        const bool opened = window->openFile(name);        // as "driftline name.drift" in a terminal does
+        drawLine(doc, 100);
+        QVERIFY(QDir::setCurrent(before));
+        QVERIFY(opened);
+        QTest::keyClick(window.get(), Qt::Key_S, Qt::ControlModifier);
+        QVERIFY(!doc->isModified());                       // saved where it came from
+        QVERIFY2(made.load(dir.filePath(name), &error), qPrintable(error));
+        QCOMPARE(made.strokes().size(), 1);
+        recent::clear();
+    }
+
     void damagedBackupIsExplainedNotLoaded()
     {
         emptyRecoveryFolder();
@@ -332,6 +397,23 @@ private slots:
         QVERIFY(m_asked.contains("damaged"));
         QCOMPARE(d.strokes().size(), 1);                    // the drawing on the page was not touched
         QVERIFY(QDir(Autosave::folder()).isEmpty());
+    }
+
+    void openingADrawingStopsPlayback()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("two.drift");
+        Document other;
+        other.addFrame(false);
+        QString error;
+        QVERIFY2(other.save(file, &error), qPrintable(error));
+        doc->addFrame(false);
+        canvas->play();
+        QVERIFY(canvas->isPlaying());
+        QVERIFY(window->openFile(file));
+        QVERIFY(!canvas->isPlaying());
+        QCOMPARE(doc->frameCount(), 2);
+        recent::clear();
     }
 
     void recentListIsNewestFirstWithoutRepeatsOrMissingFiles()
@@ -502,6 +584,51 @@ private slots:
         QVERIFY(doc->undo());
         QCOMPARE(doc->page, QSizeF(800, 600));
         QVERIFY(!doc->canUndo());
+    }
+
+    void firstLookHasNoDeadOrMisleadingControls()
+    {
+        for (const char *name : {"symbolPlace", "symbolEdit", "symbolRename", "symbolDelete"})
+            QVERIFY2(!window->findChild<QPushButton *>(name)->isEnabled(), name);
+        auto *ease = window->findChild<QComboBox *>("ease");
+        QVERIFY(ease->isHidden());                          // no lone greyed "Steady"
+        drawLine(doc, 100);
+        doc->addFrame(true);
+        canvas->goToFrame(0);
+        window->findChild<QCheckBox *>("glide")->click();
+        QVERIFY(!ease->isHidden());
+        doc->clear();
+
+        const auto menuItem = [this](const QString &part) {
+            for (QAction *menu : window->menuBar()->actions())
+                for (QAction *a : menu->menu()->actions())
+                    if (a->text().contains(part))
+                        return a;
+            return static_cast<QAction *>(nullptr);
+        };
+        QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+        QString title, filter, help;
+        QTimer::singleShot(200, this, [&] {
+            if (auto *d = qobject_cast<QFileDialog *>(QApplication::activeModalWidget())) {
+                title = d->windowTitle();
+                filter = d->nameFilters().value(0);
+                d->reject();
+            }
+        });
+        menuItem("Import Flash")->trigger();
+        QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, false);
+        QCOMPARE(title, QString("Import Flash movie"));
+        QCOMPARE(filter, QString("Flash movies (*.swf)"));
+
+        QTimer::singleShot(200, this, [&] {
+            if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+                help = box->text();
+                box->accept();
+            }
+        });
+        menuItem("Shortcuts")->trigger();
+        for (const char *key : {"Ctrl+0", "Ctrl+A", "F8"})
+            QVERIFY2(help.contains(key), key);
     }
 };
 DRIFT_TEST(ComfortTests)

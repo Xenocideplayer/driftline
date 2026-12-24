@@ -438,6 +438,9 @@ QStringList ffmpegArguments(VideoFormat format, QSize size, int fps, const QVect
         if (!sounds.isEmpty())
             args << "-c:a" << "libopus";
     }
+    // HD players assume BT.709; say so and convert that way, or flat colours shift.
+    args << "-vf" << "scale=out_color_matrix=bt709:out_range=tv" << "-colorspace" << "bt709" << "-color_primaries"
+         << "bt709" << "-color_trc" << "bt709" << "-color_range" << "tv";
     args << "-pix_fmt" << "yuv420p" << "-t" << QString::number(seconds, 'f', 3) << out;
     return args;
 }

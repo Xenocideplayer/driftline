@@ -20,6 +20,7 @@
 #include <QMimeData>
 #include <QPainter>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QStyledItemDelegate>
@@ -106,6 +107,7 @@ SymbolEditor::SymbolEditor(Document *doc, int symbol, const ToolSettings &settin
             shapes.append(transformed(s, QTransform::fromTranslate(m_origin.x(), m_origin.y())));
     layer.frames = {shapes};
     m_edit.adopt({layer}, {1}, page, doc->background, doc->fps(), doc->symbols());
+    m_opened = m_edit.drawing(0, 0);
 
     m_canvas = new Canvas(&m_edit);
     m_canvas->settings = settings;
@@ -137,7 +139,10 @@ SymbolEditor::SymbolEditor(Document *doc, int symbol, const ToolSettings &settin
     width->setValue(qRound(settings.width));
     width->setFixedWidth(130);
     width->setFocusPolicy(Qt::NoFocus);
-    connect(width, &QSlider::valueChanged, this, [this](int value) {
+    connect(width, &QSlider::sliderReleased, this, [this] { sel::endSlide(m_canvas); });
+    connect(width, &QSlider::valueChanged, this, [this, width](int value) {
+        if (!width->isSliderDown())
+            sel::endSlide(m_canvas);
         m_canvas->settings.width = value;
         m_canvas->settingsEdited();
     });
@@ -190,6 +195,10 @@ SymbolEditor::SymbolEditor(Document *doc, int symbol, const ToolSettings &settin
     };
     shortcut({QKeySequence(QKeySequence::Undo)}, [this] { m_canvas->undo(); });
     shortcut({QKeySequence("Ctrl+Y"), QKeySequence("Ctrl+Shift+Z")}, [this] { m_canvas->redo(); });
+    shortcut({QKeySequence("Ctrl+="), QKeySequence("Ctrl++")}, [this] { m_canvas->zoomBy(2); });
+    shortcut({QKeySequence("Ctrl+-")}, [this] { m_canvas->zoomBy(0.5); });
+    shortcut({QKeySequence("Ctrl+1")}, [this] { m_canvas->setZoom(1); });
+    shortcut({QKeySequence("Ctrl+0")}, [this] { m_canvas->fitPage(); });
     const QPair<QKeySequence, const char *> commands[] = {
         {QKeySequence::Cut, "cut"},          {QKeySequence::Copy, "copy"},
         {QKeySequence::Paste, "paste"},      {QKeySequence("Ctrl+D"), "duplicate"},
@@ -224,9 +233,11 @@ SymbolEditor::~SymbolEditor()
     delete m_canvas;             // before the drawing it shows
 }
 
+bool SymbolEditor::edited() const { return !sameFrame(m_edit.drawing(0, 0), m_opened); }
+
 void SymbolEditor::accept()
 {
-    if (m_edit.canUndo()) {
+    if (edited()) {
         Frame shapes;
         for (const Stroke &s : m_edit.drawing(0, 0))
             shapes.append(transformed(s, QTransform::fromTranslate(-m_origin.x(), -m_origin.y())));
@@ -236,7 +247,7 @@ void SymbolEditor::accept()
                                      "then Delete in the Symbols panel.");
             return;
         }
-        if (!m_doc->setSymbolShapes(m_symbol, shapes)) {
+        if (!m_doc->setSymbolShapes(m_symbol, shapes, m_edit.symbols())) {
             QMessageBox::information(this, "That can't be done",
                                      "A symbol can't have a copy of itself inside it, or symbols nested too "
                                      "deeply. Remove that copy and try again.");
@@ -248,7 +259,7 @@ void SymbolEditor::accept()
 
 void SymbolEditor::reject()
 {
-    if (m_edit.canUndo()
+    if (edited()
         && QMessageBox::question(this, "Throw the changes away?", "Leave the symbol the way it was before?",
                                  QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
                != QMessageBox::Yes)
@@ -286,6 +297,13 @@ SymbolPanel::SymbolPanel(Canvas *canvas, QWidget *parent)
     m_list = new SymbolList;
     m_list->setObjectName("symbolList");
     m_list->setItemDelegate(new NameDelegate(m_list));
+    m_list->installEventFilter(this);
+    // Once a name is typed the keys belong to the page again (arrows nudge the copy just made). Connected
+    // after setItemDelegate, so the list has already taken the focus back from the name box.
+    connect(m_list->itemDelegate(), &QAbstractItemDelegate::closeEditor, this, [this] {
+        if (m_list->hasFocus())
+            m_canvas->setFocus();
+    });
     m_list->setIconSize(Thumb);
     m_list->setDragEnabled(true);
     m_list->setDragDropMode(QAbstractItemView::DragOnly);
@@ -307,7 +325,13 @@ SymbolPanel::SymbolPanel(Canvas *canvas, QWidget *parent)
     grid->addWidget(m_delete, 1, 1);
     grid->addWidget(apart, 2, 0, 1, 2);
     column->addLayout(grid);
-    setWidget(body);
+    // Scrolls rather than making a small window grow when other panels are open too.
+    auto *scroll = new QScrollArea;
+    scroll->setWidget(body);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setMinimumWidth(body->minimumSizeHint().width() + 24);
+    setWidget(scroll);
 
     connect(make, &QPushButton::clicked, this, &SymbolPanel::makeFromPicked);
     connect(m_place, &QPushButton::clicked, this, &SymbolPanel::placeCurrent);
@@ -334,6 +358,7 @@ SymbolPanel::SymbolPanel(Canvas *canvas, QWidget *parent)
     m_canvas->setAcceptDrops(true);
     m_canvas->installEventFilter(this);
     refresh();
+    updateButtons();             // an empty library "has not changed", so refresh() leaves them lit
 }
 
 QPixmap SymbolPanel::thumbnail(const Symbol &symbol) const
@@ -424,6 +449,7 @@ void SymbolPanel::makeFromPicked()
     for (int i = 0; i < frame.size(); ++i)
         if (frame[i].isInstance() && frame[i].use->symbol == id)
             sel::select(m_canvas, {i});
+    emit m_canvas->acted("symbol");
     show();
     for (int i = 0; i < m_list->count(); ++i)
         if (m_list->item(i)->data(Qt::UserRole).toInt() == id)
@@ -491,6 +517,8 @@ void SymbolPanel::removeCurrent()
     m_canvas->stopPlayback();
     if (m_doc->removeSymbol(currentSymbol()))
         emit m_canvas->notice("Symbol deleted. Its copies are now ordinary shapes. Undo brings it back.");
+    else
+        emit m_canvas->notice("That symbol has too many copies to turn into shapes. Delete some copies first.");
 }
 
 void SymbolPanel::breakPicked()
@@ -530,6 +558,16 @@ void SymbolPanel::breakPicked()
 // Symbols dropped on the page, and a double-click on a copy to change its symbol.
 bool SymbolPanel::eventFilter(QObject *watched, QEvent *event)
 {
+    // With the library in use, Delete means the chosen symbol, not whatever is picked out on the page.
+    if (watched == m_list && (event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress)) {
+        const int key = static_cast<QKeyEvent *>(event)->key();
+        if ((key == Qt::Key_Delete || key == Qt::Key_Backspace) && currentSymbol()) {
+            if (event->type() == QEvent::KeyPress)
+                removeCurrent();
+            event->accept();
+            return true;
+        }
+    }
     if (watched == m_canvas) {
         if (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove
             || event->type() == QEvent::Drop) {

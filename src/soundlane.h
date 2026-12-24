@@ -39,6 +39,7 @@ private:
     Canvas *m_canvas;
     FrameRow *m_row;
     sound::Player *m_player;
+    QVector<qint64> m_ticks{0};                     // the ticks before each frame, then all of them
     mutable QHash<const char *, Wave> m_waves;       // by the sound's data, which never changes in place
     int m_pressed = -1;                              // the sound the mouse went down on
     int m_pressX = 0;

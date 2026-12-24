@@ -259,6 +259,25 @@ private slots:
         QVERIFY(path.contains(QPointF(500, 265)) && !path.contains(QPointF(150, 250)));
     }
 
+    void heavyDabThatStartsLightIsNotShrunk()
+    {
+        // A pen always lands lightly. Pressed hard while it slips a few pixels, the dab is as big as its
+        // heaviest moment, the same as when it does not slip at all.
+        const brush::Trail trail{{QPointF(200, 150), 12}, {QPointF(201, 150), 30}, {QPointF(202, 150.5), 50},
+                                 {QPointF(203, 151), 60}};
+        const QPainterPath path = brush::outline(trail, 50, 1);
+        const QRectF box = path.boundingRect();
+        QVERIFY2(box.width() > 56 && box.height() > 56, qPrintable(QString::number(box.width())));
+        QVERIFY(QRectF(172, 120, 62, 62).contains(box));     // and no bigger than the pen made it
+        QVERIFY(path.contains(QPointF(203, 151)) && path.contains(QPointF(225, 151)));
+        // Lifting off works the same way: a hard press that fades out over a couple of pixels.
+        brush::Trail lifted = mark({{100, 300}, {300, 300}}, 40, 1);
+        lifted.append({QPointF(301, 300), 20});
+        lifted.append({QPointF(302, 300), 8});
+        const QRectF end = brush::outline(lifted, 50, 1).boundingRect();
+        QVERIFY2(std::abs(end.right() - 320) < 2.5, qPrintable(QString::number(end.right())));
+    }
+
     void longMarkIsQuickAndSmall()
     {
         geo::Poly p;                                         // 2000 samples of wandering scribble

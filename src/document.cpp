@@ -153,6 +153,16 @@ void refreshAll(QVector<Symbol> &symbols, QVector<Layer> &layers)
     }
 }
 
+void collectPictures(const Frame &frame, QHash<qint64, QImage> *found)
+{
+    for (const Stroke &s : frame) {
+        if (s.brush.style() != Qt::TexturePattern)
+            continue;
+        const QImage image = s.brush.textureImage();
+        found->insert(image.cacheKey(), image);
+    }
+}
+
 bool hasCopies(const Frame &frame)
 {
     for (const Stroke &s : frame)
@@ -172,7 +182,7 @@ void expandInto(Frame *out, const Frame &frame, const QVector<Symbol> &symbols, 
             continue;
         }
         const int i = indexOfSymbol(symbols, s.use->symbol);
-        if (i < 0 || level >= Document::MaxSymbolDepth)
+        if (i < 0 || level > Document::MaxSymbolDepth)
             continue;
         const QTransform inner = place ? s.use->place * *place : s.use->place;
         expandInto(out, symbols[i].shapes, symbols, &inner, level + 1, budget);
@@ -591,12 +601,18 @@ bool picturesFromJson(const QJsonValue &value, QVector<QImage> *pictures)
         const QSize size = reader.size();
         if (size.isEmpty() || size.width() > MaxPictureSide || size.height() > MaxPictureSide)
             return false;
-        pixels += qint64(size.width()) * size.height();
+        const bool deep = QImage::toPixelFormat(reader.imageFormat()).bitsPerPixel() > 32;
+        pixels += qint64(size.width()) * size.height() * (deep ? 2 : 1);
         if (pixels > MaxPicturePixels)
             return false;
     }
+    QHash<QByteArray, QImage> opened;     // a picture stored twice (by an older Driftline) is opened once
     for (const QByteArray &png : std::as_const(files)) {
-        const QImage image = QImage::fromData(png, "PNG");
+        QImage &image = opened[png];
+        if (image.isNull())
+            image = QImage::fromData(png, "PNG");
+        if (image.depth() > 32)
+            image = image.convertToFormat(QImage::Format_ARGB32);
         if (image.isNull())
             return false;
         pictures->append(image);
@@ -732,6 +748,10 @@ void Document::removeFrame()
             }
         }
         const bool last = m_current == frameCount() - 1;
+        if (last)
+            for (Layer &l : m_layers)
+                if (!l.still && !l.tweens.isEmpty())
+                    l.tweens.last().on = false;
         for (int i = 0; i < m_sounds.size(); ++i) {
             const int at = std::as_const(m_sounds)[i].start;
             if (at > m_current || (last && at == m_current))
@@ -780,6 +800,10 @@ void Document::setHold(int frame, int ticks)
         return;
     checkpoint();
     m_holds[frame] = ticks;
+    if (ticks < 2)
+        for (Layer &l : m_layers)
+            if (!l.still && std::as_const(l).tweens[frame].on)
+                l.tweens[frame].on = false;
     commit();
 }
 
@@ -1013,13 +1037,31 @@ int Document::addSymbol(const QString &name, const Frame &shapes)
     return id;
 }
 
-bool Document::setSymbolShapes(int id, const Frame &shapes)
+bool Document::setSymbolShapes(int id, const Frame &shapes, const QVector<Symbol> &brought)
 {
     const int i = symbolIndex(id);
+    if (i < 0)
+        return false;
+    // Copies pasted while editing may be of symbols only the editor knows: find those, however deep.
+    QVector<Symbol> library = m_symbols;
+    QVector<Frame> look{shapes};
+    while (!look.isEmpty()) {
+        const Frame frame = look.takeLast();
+        for (const Stroke &s : frame) {
+            if (!s.use || indexOfSymbol(library, s.use->symbol) >= 0)
+                continue;
+            const int found = indexOfSymbol(brought, s.use->symbol);
+            if (found >= 0) {
+                library.append(brought[found]);
+                look.append(brought[found].shapes);
+            }
+        }
+    }
     QHash<int, int> known;
-    if (i < 0 || depthOf(shapes, m_symbols, id, known, 0) < 0)
+    if (library.size() > MaxSymbols || depthOf(shapes, library, id, known, 0) < 0)
         return false;
     checkpoint();
+    m_symbols = library;
     m_symbols[i].shapes = shapes;
     // The symbols around this one must not end up too deep either.
     for (const Symbol &s : std::as_const(m_symbols)) {
@@ -1052,6 +1094,18 @@ bool Document::removeSymbol(int id)
     const int gone = symbolIndex(id);
     if (gone < 0)
         return false;
+    qint64 copies = 0;
+    const auto tally = [&copies, id](const Frame &frame) {
+        for (const Stroke &s : frame)
+            copies += s.use && s.use->symbol == id;
+    };
+    for (const Layer &l : std::as_const(m_layers))
+        for (const Frame &frame : l.frames)
+            tally(frame);
+    for (const Symbol &s : std::as_const(m_symbols))
+        tally(s.shapes);
+    if (copies * m_symbols[gone].shapes.size() > 10 * qint64(MaxExpanded))
+        return false;
     checkpoint();
     const QVector<Symbol> library = m_symbols;
     auto breakUp = [&](const Frame &frame, Frame *out) {
@@ -1065,9 +1119,8 @@ bool Document::removeSymbol(int id)
                 out->append(s);
                 continue;
             }
-            int budget = MaxExpanded;
             for (const Stroke &part : library[gone].shapes)     // copies inside it stay copies
-                out->append(--budget >= 0 ? transformed(part, s.use->place) : Stroke());
+                out->append(transformed(part, s.use->place));
         }
         return true;
     };
@@ -1225,18 +1278,24 @@ void Document::restore(const State &s)
 }
 
 // Both histories forget their oldest step when full, so neither can grow without end.
-void Document::remember(QVector<State> &history, const State &s) const
+void Document::trim(QVector<State> &history, int spare) const
 {
-    history.append(s);
+    if (history.isEmpty())
+        return;
     // Adding or removing a frame in an enormous drawing copies a list of every drawing in it: keep fewer steps
     // then, so that the history stays within a few hundred megabytes.
-    const int drawings = qMax(1, int(s.layers.size() * s.holds.size()));
+    const int drawings = qMax(1, int(history.last().layers.size() * history.last().holds.size()));
     const int steps = qBound(30, 10000000 / drawings, int(MaxHistory));
-    while (history.size() > steps)
+    while (history.size() > steps + spare)
         history.removeFirst();
 }
 
-void Document::checkpoint() { remember(m_undo, state()); }
+// Not trimmed until the change is kept: a click that changes nothing must not push the oldest step out.
+void Document::checkpoint()
+{
+    m_undo.append(state());
+    trim(m_undo, 1);
+}
 
 // A tool may have pasted a copy made before its symbol changed, or pulled a box out of shape.
 void Document::refreshShown()
@@ -1257,6 +1316,9 @@ void Document::refreshShown()
 void Document::commit()
 {
     refreshShown();
+    if (!m_undo.isEmpty()) {
+        trim(m_undo);
+    }
     m_redo.clear();
     touch();
     emit changed();
@@ -1279,7 +1341,8 @@ bool Document::undo()
     if (m_undo.isEmpty())
         return false;
     // Show the frame and layer the undone change was made on, so the effect is visible.
-    remember(m_redo, state());
+    m_redo.append(state());
+    trim(m_redo);
     restore(m_undo.takeLast());
     emit changed();
     return true;
@@ -1289,7 +1352,8 @@ bool Document::redo()
 {
     if (m_redo.isEmpty())
         return false;
-    remember(m_undo, state());
+    m_undo.append(state());
+    trim(m_undo);
     restore(m_redo.takeLast());
     emit changed();
     return true;
@@ -1303,6 +1367,7 @@ void Document::clear()
     m_holds = {1};
     m_symbols.clear();
     m_sounds.clear();
+    m_copied.clear();
     m_current = 0;
     m_layer = 0;
     m_fps = 12;
@@ -1349,7 +1414,7 @@ bool Document::save(const QString &file, QString *error)
         return false;
     m_savedRevision = m_revision;
     m_savedFps = m_fps;
-    emit changed();
+    emit statusChanged();
     return true;
 }
 
@@ -1436,10 +1501,14 @@ bool Document::load(const QString &file, QString *error)
         return false;
     }
     // Not readAll(): on something endless (a device, a pipe) that would never stop.
-    const QJsonObject root = QJsonDocument::fromJson(f.read(f.size())).object();
+    const QByteArray data = f.read(f.size());
+    const QJsonDocument json = QJsonDocument::fromJson(data);
+    const QJsonObject root = json.object();
     const int version = root["version"].toInt();
     if (root["format"].toString() != "driftline" || version < 1) {
-        *error = "This is not a Driftline drawing.";
+        // Someone's own drawing, cut short or garbled, should not be called somebody else's kind of file.
+        *error = json.isNull() && data.contains("\"format\":\"driftline\"") ? "The drawing is damaged."
+                                                                           : "This is not a Driftline drawing.";
         return false;
     }
     if (version > 3) {
@@ -1573,6 +1642,43 @@ bool Document::load(const QString &file, QString *error)
 
 // ---------- clipboard ----------
 
+void Document::sharePictures(Frame *shapes) const
+{
+    QHash<qint64, QImage> coming, held;
+    collectPictures(*shapes, &coming);
+    if (coming.isEmpty())
+        return;
+    for (const Layer &l : m_layers)
+        for (const Frame &f : l.frames)
+            collectPictures(f, &held);
+    for (const Symbol &s : m_symbols)
+        collectPictures(s.shapes, &held);
+    for (const QImage &image : std::as_const(m_copied))
+        held.insert(image.cacheKey(), image);
+    QHash<qint64, QImage> same;
+    for (const QImage &image : std::as_const(coming)) {
+        if (held.contains(image.cacheKey()))
+            continue;
+        for (const QImage &mine : std::as_const(held)) {
+            // Going through PNG may change how the pixels are laid out, though not what they are.
+            if (mine.size() != image.size() || (mine.format() != image.format() && image.depth() < 24))
+                continue;
+            if (mine.convertToFormat(image.format()) == image) {
+                same.insert(image.cacheKey(), mine);
+                break;
+            }
+        }
+    }
+    for (int i = 0; i < shapes->size() && !same.isEmpty(); ++i) {
+        const QBrush &brush = std::as_const(*shapes)[i].brush;
+        if (brush.style() != Qt::TexturePattern)
+            continue;
+        const auto found = same.constFind(brush.textureImage().cacheKey());
+        if (found != same.constEnd())
+            (*shapes)[i].brush.setTextureImage(*found);
+    }
+}
+
 QByteArray Document::pack(const Frame &shapes) const
 {
     // Only the symbols these shapes show, the ones inside those included.
@@ -1596,6 +1702,7 @@ QByteArray Document::pack(const Frame &shapes) const
     }
     QJsonObject root{{"format", "driftline-shapes"}, {"version", 1},
                      {"shapes", frameToJson(shapes, &pictures, ids)}, {"symbols", symbols}};
+    m_copied = pictures.images;
     QJsonArray images;
     for (const QImage &image : std::as_const(pictures.images)) {
         QByteArray png;
@@ -1754,6 +1861,7 @@ int Document::pasteShapes(const Frame &shapes, const QVector<Symbol> &symbols)
             added.removeAt(i);
     if (added.isEmpty())
         return 0;
+    sharePictures(&added);
     checkpoint();
     m_symbols = library;
     strokes() += added;

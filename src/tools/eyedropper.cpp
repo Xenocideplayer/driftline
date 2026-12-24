@@ -30,9 +30,7 @@ QColor average(const QGradientStops &stops)
 
 QColor colorOf(const Stroke &s)
 {
-    if (!s.fill)
-        return s.color;
-    if (const QGradient *gradient = s.brush.gradient())
+    if (const QGradient *gradient = s.brush.gradient())     // lines can be drawn with a blend or picture too
         return average(gradient->stops());
     if (s.brush.style() == Qt::TexturePattern)      // a picture: shrinking it to one dot blends all of it
         return s.brush.textureImage().scaled(1, 1, Qt::IgnoreAspectRatio, Qt::SmoothTransformation).pixelColor(0, 0);
@@ -88,8 +86,11 @@ private:
         const double pixel = canvas->pixel();
         for (int i = shown.size() - 1; i >= 0; --i) {
             const Stroke &s = shown[i];
-            if (s.fill ? s.path.contains(at) : touchesLine(s, at, pixel))
-                return {colorOf(s), s.fill};
+            if (!(s.fill ? s.path.contains(at) : touchesLine(s, at, pixel)))
+                continue;
+            const QColor color = colorOf(s);
+            if (color.alpha() > 0)          // a shape nobody can see has no colour to give
+                return {color, s.fill};
         }
         return {};
     }

@@ -3,6 +3,7 @@
 #include "harness.h"
 #include "selection.h"
 
+#include <QSlider>
 #include <QClipboard>
 #include <QMimeData>
 #include <QPainter>
@@ -899,6 +900,40 @@ private slots:
         QVERIFY(sameFrame(shapes(), {blend, line}));
         canvas->undo();
         QVERIFY(shapes().isEmpty());
+    }
+
+    void eachSliderDragAndKeyPressIsItsOwnStep()
+    {
+        put({line});
+        click(canvas, {400, 300});
+        QSlider *thickness = nullptr;
+        for (QSlider *s : window->findChildren<QSlider *>())
+            if (s->isVisibleTo(window.get()) && s->maximum() == 40)
+                thickness = s;
+        QVERIFY(thickness);
+        for (int target : {8, 20}) {             // two separate drags of the handle
+            thickness->setSliderDown(true);
+            thickness->setValue(target - 1);
+            thickness->setValue(target);
+            thickness->setSliderDown(false);
+        }
+        QCOMPARE(shapes()[0].width, 20.0);
+        canvas->undo();
+        QCOMPARE(shapes()[0].width, 8.0);
+        canvas->undo();
+        QVERIFY(sameFrame(shapes(), {line}));
+
+        click(canvas, {400, 300});
+        QTest::keyClick(canvas, Qt::Key_Down);
+        const Frame once = shapes();
+        for (bool repeat : {false, true, true}) {          // an arrow key held down
+            QKeyEvent press(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier, QString(), repeat);
+            QApplication::sendEvent(canvas, &press);
+        }
+        canvas->undo();
+        QVERIFY(sameFrame(shapes(), once));
+        canvas->undo();
+        QVERIFY(sameFrame(shapes(), {line}));
     }
 
     void badgeShowsWhatAPressWouldDo()

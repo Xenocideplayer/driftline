@@ -29,6 +29,7 @@ public:
     bool press(const Pointer &p) override
     {
         m_trail = {p.doc};
+        m_pixel = canvas->pixel();
         m_toldAboutCopy = false;
         m_last = p.screen;
         doc->checkpoint();
@@ -79,29 +80,49 @@ public:
     }
 
 private:
+    bool touchesCopy(const Stroke &copy, const QPainterPath &swept, double radius) const
+    {
+        const Frame parts = doc->expanded(Frame{copy});
+        for (const Stroke &part : parts) {
+            bool touched = false;
+            if (part.fill)
+                touched = swept.intersects(part.path);
+            else
+                geo::cutPath(part.path, m_trail, radius + part.width / 2, &touched);
+            if (touched)
+                return true;
+        }
+        return false;
+    }
+
     void erase()
     {
         // Always erase from the untouched drawing, using the whole trail so far.
         doc->restoreCheckpoint();
         const ToolSettings &set = canvas->settings;
-        const double radius = set.eraserSize / 2 * canvas->pixel();
+        const double radius = set.eraserSize / 2 * m_pixel;
         Frame result;
         m_erased = false;
 
-        // The area the eraser has swept, for cutting into filled shapes.
+        // The area the eraser has swept, for cutting into filled shapes. It is worked out in screen pixels
+        // and then put on the page, so that it is as round far zoomed in as anywhere else.
+        const QTransform toPage(m_pixel, 0, 0, m_pixel, m_trail.first().x(), m_trail.first().y());
         QPainterPath swept;
-        swept.addEllipse(m_trail.first(), radius, radius);
-        if (m_trail.size() > 1) {
-            QPainterPath line(m_trail.first());
+        if (m_trail.size() == 1) {
+            swept.addEllipse(QPointF(0, 0), set.eraserSize / 2, set.eraserSize / 2);
+        } else {
+            QPainterPath line(QPointF(0, 0));
             for (const QPointF &q : std::as_const(m_trail))
-                line.lineTo(q);
+                line.lineTo((q - m_trail.first()) / m_pixel);
             QPainterPathStroker stroker;
-            stroker.setWidth(radius * 2);
+            stroker.setWidth(set.eraserSize);
             stroker.setCapStyle(Qt::RoundCap);
             stroker.setJoinStyle(Qt::RoundJoin);
-            stroker.setCurveThreshold(radius / 50);
-            swept = swept.united(stroker.createStroke(line).simplified());
+            stroker.setCurveThreshold(0.1);
+            swept = stroker.createStroke(line);
+            swept.setFillRule(Qt::WindingFill);
         }
+        swept = toPage.map(swept);
 
         for (const Stroke &s : std::as_const(doc->strokes())) {
             const double reach = radius + s.width / 2;
@@ -112,7 +133,13 @@ private:
                 continue;
             }
             if (s.fill) {
-                if (!swept.intersects(s.path)) {
+                Stroke rest = s;
+                bool touched = false;
+                if (s.isInstance())                           // by what it shows, not the box around it
+                    touched = touchesCopy(s, swept, radius);
+                else
+                    rest.path = geo::cutArea(s.path, swept, m_pixel, &touched);
+                if (!touched) {
                     result.append(s);
                     continue;
                 }
@@ -125,9 +152,7 @@ private:
                     continue;
                 }
                 m_erased = true;
-                Stroke rest = s;
                 rest.words.reset();                           // cut lettering can no longer be retyped
-                rest.path = s.path.subtracted(swept);
                 if (!set.eraseWhole && !rest.path.isEmpty())
                     result.append(rest);
                 continue;
@@ -149,6 +174,7 @@ private:
     }
 
     geo::Poly m_trail;
+    double m_pixel = 1;  // one screen pixel on the page, as the drag began
     QPointF m_last;      // screen position of the last point kept
     bool m_erased = false;
     bool m_toldAboutCopy = false;   // said once for each time the button goes down

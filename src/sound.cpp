@@ -149,6 +149,7 @@ public:
         waveOutUnprepareHeader(m_device, &m_header, sizeof m_header);
         waveOutClose(m_device);
         m_device = nullptr;
+        m_track.clear();        // only after the device has let go of it
     }
 
 private:
@@ -172,8 +173,10 @@ public:
             program = QStandardPaths::findExecutable("aplay");
             args << "-q";
         }
+        if (program.isEmpty())
+            program = QStandardPaths::findExecutable("pw-play");
         if (program.isEmpty()) {
-            *error = "Sound can't be played on this computer: it has neither paplay nor aplay.";
+            *error = "Sound can't be played on this computer: it has no paplay, aplay or pw-play.";
             return false;
         }
         QFile file(m_dir.filePath("playing.wav"));
@@ -318,7 +321,8 @@ bool decode(const QByteArray &data, Pcm *pcm)
         return false;
     file.close();
     QString error;
-    return decodeWithWindows(file.fileName(), Document::MaxSoundBytes, pcm, &error);
+    // Room for all that can ever be played: a long MP3 is small in the drawing and large once unpacked.
+    return decodeWithWindows(file.fileName(), qint64(MaxMixSeconds) * 48000 * 4, pcm, &error);
 #else
     return false;
 #endif
@@ -526,6 +530,12 @@ void Player::changed()
         startAt(std::min(m_canvas->shownFrame(), m_doc->frameCount() - 1));
 }
 
+void Player::stopListening()
+{
+    if (!m_canvas->isPlaying())      // while the animation runs, its own sounds carry on
+        stop();
+}
+
 void Player::listen(const SoundClip &clip)
 {
     m_canvas->stopPlayback();
@@ -534,9 +544,13 @@ void Player::listen(const SoundClip &clip)
         emit m_canvas->notice(Unreadable);
         return;
     }
-    Document alone;     // one very long frame with only this sound on it
+    Document alone;     // very long frames with only this sound on them
     alone.setFps(1);
     alone.setHold(0, Document::MaxHold);
+    while (alone.totalTicks() < MaxMixSeconds) {
+        alone.addFrame(false);
+        alone.setHold(alone.current(), Document::MaxHold);
+    }
     SoundClip first = clip;
     first.start = 0;
     alone.addSound(first);

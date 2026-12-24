@@ -58,6 +58,7 @@ public:
     void setOutput(std::unique_ptr<Output> output);
     void listen(const SoundClip &clip);               // one sound by itself, without the animation
     void stop();
+    void stopListening();                             // the menu's: leaves a playing animation alone
 
 private:
     void playing(bool on);

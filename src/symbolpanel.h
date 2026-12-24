@@ -33,6 +33,8 @@ private:
     int m_symbol;
     Document m_edit;             // a one-frame drawing holding only the symbol's shapes
     Canvas *m_canvas;
+    bool edited() const;         // whether the shapes differ from those it opened with
+    Frame m_opened;
     QPointF m_origin;            // where the symbol's (0, 0) sits on that drawing
 };
 

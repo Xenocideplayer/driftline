@@ -44,4 +44,4 @@ private:
 };
 
 // The whole conversation: the dialog, where to save, a progress window with Cancel, and a message at the end.
-void showExportDialog(QWidget *parent, Document *doc, int currentFrame);
+bool showExportDialog(QWidget *parent, Document *doc, int currentFrame);

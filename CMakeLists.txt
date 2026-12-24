@@ -50,6 +50,9 @@ target_precompile_headers(driftline_tests PRIVATE <QtWidgets> <QtTest>)
 # Lets the tests check the files kept under packaging/.
 target_compile_definitions(driftline_tests PRIVATE DRIFTLINE_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME driftline_tests COMMAND driftline_tests)
+if(UNIX AND NOT APPLE)
+    set_tests_properties(driftline_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()
 
 # Linux: "cmake --install" puts the app, its menu entry, icons and the .drift file type in place,
 # and "cpack" (see build.sh --package) wraps the same files in a .deb.

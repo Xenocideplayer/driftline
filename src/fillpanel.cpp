@@ -242,13 +242,18 @@ bool FillPanel::loadPicture(const QString &path)
 {
     QImageReader reader(path);
     reader.setAutoTransform(true);
+    constexpr int Largest = 1600;
+    const QSize full = reader.size();
+    if (qint64(full.width()) * full.height() > 64 * 1000 * 1000) {
+        m_target->setText("That picture is too big. Make it smaller first.");
+        return false;
+    }
     QImage image = reader.read();
     if (image.isNull()) {
         m_target->setText("That file couldn't be read as a picture. Try a PNG or JPG.");
         return false;
     }
     // Big photos would make the drawing file huge, and nobody can see the difference.
-    constexpr int Largest = 1600;
     if (image.width() > Largest || image.height() > Largest)
         image = image.scaled(Largest, Largest, Qt::KeepAspectRatio, Qt::SmoothTransformation);
     m_style.kind = FillStyle::Picture;
